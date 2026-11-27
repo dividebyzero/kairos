@@ -1,5 +1,6 @@
 // The Email workspace: folders, a paged searchable list and a sandboxed reader (services/mailbox.py).
-import { api, el } from "./api.js";
+import { api, el, toast } from "./api.js";
+import { composer } from "./emailCompose.js";
 import { ICONS } from "./icons.js";
 import { workspaceEmpty as emptyState } from "./workspaceParts.js";
 
@@ -74,7 +75,7 @@ function frameDocument(html) {
 }
 
 // The HTML body in a frame that cannot run scripts or load anything; links open outside it.
-function htmlFrame(html) {
+function htmlFrame(html, onMailto) {
   const frame = el("iframe", { class: "email-frame", title: "Message body", sandbox: "allow-same-origin", referrerpolicy: "no-referrer" });
   frame.srcdoc = frameDocument(html);
   let observer = null;
@@ -91,6 +92,7 @@ function htmlFrame(html) {
       if (!link) return;
       event.preventDefault();
       if (/^https?:/i.test(link.href)) window.open(link.href, "_blank", "noopener,noreferrer");
+      else if (/^mailto:/i.test(link.href)) onMailto?.(link.href);
     });
   });
   frame.dispose = () => observer?.disconnect();
@@ -99,7 +101,8 @@ function htmlFrame(html) {
 
 export function emailWorkspace(overview) {
   const state = { accounts: [], folders: {}, view: "overview", account: null, folder: "INBOX", folderName: "Inbox",
-                  page: 1, query: "", total: 0, messages: [], ref: null, listToken: 0, readToken: 0, frame: null };
+                  page: 1, query: "", total: 0, messages: [], ref: null, listToken: 0, readToken: 0, frame: null,
+                  drafts: [], compose: null, senders: null };
 
   const rail = el("nav", { class: "email-rail", "aria-label": "Mail folders" });
   const title = el("h2", { class: "email-folder-title", text: "Inbox" });
@@ -115,11 +118,13 @@ export function emailWorkspace(overview) {
     el("header", { class: "email-pane-head" }, [
       backButton("Folders", "Back to folders", () => setPane("rail"), "email-back-folders"),
       el("div", { class: "email-pane-title" }, [title, subtitle]),
-      iconButton("refresh", "Refresh", () => { refreshFolders(state.account); loadList(state.page); }),
+      iconButton("edit", "New message", () => startDraft("new")),
+      iconButton("refresh", "Refresh", () => (state.view === "drafts" ? refreshDrafts() : (refreshFolders(state.account), loadList(state.page)))),
     ]),
     searchForm, listStatus, list,
     el("footer", { class: "email-pager" }, [range, el("div", { class: "email-pager-buttons" }, [newer, older])]),
   ]);
+  const pager = listPane.querySelector(".email-pager");
   const reader = el("article", { class: "email-reader", "aria-label": "Message", "aria-live": "polite" });
   const browser = el("div", { class: "email-browser", hidden: true }, [listPane, reader]);
   const main = el("div", { class: "email-main" }, [overview, browser]);
@@ -147,10 +152,16 @@ export function emailWorkspace(overview) {
   }
 
   function drawRail() {
+    const compose = el("button", { type: "button", class: "btn primary email-compose-button", onclick: () => startDraft("new") },
+      [glyph("edit"), el("span", { text: "Compose" })]);
     const overviewButton = el("button", { type: "button", class: "email-rail-item email-rail-overview",
       "aria-current": state.view === "overview" ? "page" : "false", onclick: () => showOverview() });
     overviewButton.append(glyph("brain"), el("span", { class: "email-rail-name", text: "Important today" }));
-    rail.replaceChildren(overviewButton, ...state.accounts.map(accountGroup));
+    const draftsButton = el("button", { type: "button", class: "email-rail-item email-rail-drafts",
+      "aria-current": state.view === "drafts" ? "page" : "false", onclick: () => showDrafts() });
+    draftsButton.append(glyph("edit"), el("span", { class: "email-rail-name", text: "Drafts" }));
+    if (state.drafts.length) draftsButton.append(el("span", { class: "email-rail-count", text: String(state.drafts.length), "aria-label": `${state.drafts.length} drafts` }));
+    rail.replaceChildren(compose, overviewButton, draftsButton, ...state.accounts.map(accountGroup));
   }
 
   function accountGroup(account) {
@@ -193,7 +204,132 @@ export function emailWorkspace(overview) {
     drawRail();
   }
 
+  function browse(view) {
+    state.view = view;
+    overview.hidden = true;
+    browser.hidden = false;
+    searchForm.hidden = pager.hidden = view === "drafts";
+  }
+
+  function showDrafts({ keepReader = false } = {}) {
+    browse("drafts");
+    state.listToken++;
+    title.textContent = "Drafts";
+    subtitle.textContent = "Kept in Kairos until you send them";
+    listStatus.textContent = "";
+    setPane("list");
+    drawRail();
+    if (!keepReader) showReader(null);
+    drawDrafts();
+  }
+
+  function drawDrafts() {
+    if (state.view !== "drafts") return;
+    if (!state.drafts.length) {
+      list.replaceChildren(el("li", { class: "email-list-empty" }, [emptyState({ title: "No drafts", hint: "Messages you start and have not sent wait here.", mascot: null })]));
+      return;
+    }
+    const open = state.compose?.id();
+    list.replaceChildren(...state.drafts.map((draft) => {
+      const button = el("button", { type: "button", class: "email-row", "aria-current": draft.id === open ? "true" : "false",
+        "data-draft": draft.id, onclick: () => openDraft(draft.id) });
+      button.append(...[
+        el("span", { class: "email-row-dot", "aria-hidden": "true" }),
+        el("span", { class: "email-row-from", text: draft.to || "(no recipients)" }),
+        el("time", { class: "email-row-date", datetime: new Date(draft.updated_at * 1000).toISOString(), text: shortDate(new Date(draft.updated_at * 1000).toISOString()) }),
+        el("span", { class: "email-row-subject", text: draft.subject || "(no subject)" }),
+        el("span", { class: "email-row-marks" }, [draft.attachments.length || draft.forwarded.length ? glyph("clip", "Has attachments") : null]),
+      ]);
+      return el("li", {}, [button]);
+    }));
+  }
+
+  async function refreshDrafts() {
+    try {
+      state.drafts = (await api("/api/email/drafts")).drafts;
+    } catch {
+      return;
+    }
+    drawRail();
+    drawDrafts();
+  }
+
+  async function senders() {
+    state.senders ||= api("/api/email/compose/accounts").then((data) => data.accounts).catch((error) => { state.senders = null; throw error; });
+    return state.senders;
+  }
+
+  async function startDraft(mode, ref = null, prefill = null) {
+    try {
+      let draft = await api("/api/email/drafts", { method: "POST", body: JSON.stringify({ mode, ...(ref ? { ref } : {}) }) });
+      if (prefill) draft = await api(`/api/email/drafts/${draft.id}`, { method: "PUT", body: JSON.stringify(prefill) });
+      state.drafts = [draft, ...state.drafts];
+      drawRail();
+      await openComposer(draft);
+    } catch (error) {
+      if (!/^\d+:/.test(error.message)) toast(`Could not start a message: ${detail(error)}`, "error");
+    }
+  }
+
+  async function openDraft(id) {
+    try {
+      await openComposer(await api(`/api/email/drafts/${encodeURIComponent(id)}`));
+    } catch (error) {
+      toast(`Could not open that draft: ${detail(error)}`, "error");
+      refreshDrafts();
+    }
+  }
+
+  async function openComposer(draft) {
+    const accounts = await senders();
+    if (state.view === "overview") showDrafts({ keepReader: true });
+    closeComposer();
+    state.readToken++;
+    state.ref = null;
+    markCurrent();
+    const back = backButton("Back", "Back to the list, keeping the draft", async () => { await handle.flush(); setPane("list"); }, "email-back-list");
+    const handle = composer(draft, {
+      accounts, backButton: back,
+      onSaved: (saved) => { state.drafts = state.drafts.map((d) => (d.id === saved.id ? saved : d)); drawDrafts(); },
+      onClose: ({ discarded } = {}) => {
+        state.compose = null;
+        if (discarded) toast("Draft discarded", "success");
+        showReader(null);
+        setPane("list");
+        refreshDrafts();
+      },
+      onSent: () => {
+        state.compose = null;
+        showReader(null);
+        setPane("list");
+        refreshDrafts();
+        if (state.view === "folder") loadList(state.page);
+      },
+    });
+    state.compose = handle;
+    state.frame?.dispose?.();
+    state.frame = null;
+    reader.removeAttribute("aria-busy");
+    reader.replaceChildren(handle.node);
+    setPane("reader");
+    drawDrafts();
+    handle.focus();
+  }
+
+  function closeComposer() {
+    state.compose?.dispose();
+    state.compose = null;
+  }
+
+  function mailto(href) {
+    const url = new URL(href);
+    const prefill = { to: decodeURIComponent(url.pathname || "") };
+    if (url.searchParams.get("subject")) prefill.subject = url.searchParams.get("subject").slice(0, 300).replace(/[\r\n]/g, " ");
+    startDraft("new", null, prefill);
+  }
+
   function showOverview() {
+    closeComposer();
     state.view = "overview";
     overview.hidden = false;
     browser.hidden = true;
@@ -204,14 +340,12 @@ export function emailWorkspace(overview) {
   function openFolder(accountId, path, name, { keepReader = false } = {}) {
     const account = state.accounts.find((a) => a.id === accountId);
     if (!account) return;
-    state.view = "folder";
+    browse("folder");
     state.account = accountId;
     state.folder = path;
     state.folderName = name || path;
     state.query = "";
     searchInput.value = "";
-    overview.hidden = true;
-    browser.hidden = false;
     title.textContent = state.folderName;
     subtitle.textContent = account.email;
     searchInput.setAttribute("aria-label", `Search ${state.folderName}`);
@@ -289,6 +423,7 @@ export function emailWorkspace(overview) {
   }
 
   function showReader(content) {
+    closeComposer();
     state.frame?.dispose?.();
     state.frame = null;
     reader.removeAttribute("aria-busy");
@@ -296,6 +431,7 @@ export function emailWorkspace(overview) {
   }
 
   async function openMessage(ref, loaded = null) {
+    closeComposer();
     const token = ++state.readToken;
     state.ref = ref;
     markCurrent();
@@ -334,12 +470,19 @@ export function emailWorkspace(overview) {
     if (message.reply_to?.length && people(message.reply_to) !== people([message.from])) line("Reply to", people(message.reply_to));
     line("Date", message.date ? new Date(message.date).toLocaleString([], { dateStyle: "full", timeStyle: "short" }) : message.date_header);
 
-    const parts = [readerBack(), el("h2", { class: "email-reader-subject", tabindex: "-1", text: message.subject || "(no subject)" }), meta];
+    const action = (label, mode) => el("button", { type: "button", class: "btn quiet", text: label, onclick: () => startDraft(mode, message.ref) });
+    const actions = el("div", { class: "email-reader-actions", role: "group", "aria-label": "Respond" },
+      [action("Reply", "reply"), action("Reply all", "reply_all"), action("Forward", "forward")]);
+    const parts = [readerBack(), el("h2", { class: "email-reader-subject", tabindex: "-1", text: message.subject || "(no subject)" }), actions, meta];
     if (message.attachments?.length) {
-      parts.push(el("ul", { class: "email-attachments", "aria-label": "Attachments" }, message.attachments.map((file) =>
-        el("li", { class: "email-attachment", title: file.content_type }, [glyph("clip"),
-          el("span", { class: "email-attachment-name", text: file.filename || file.content_type }),
-          el("span", { class: "meta", text: size(file.size) })]))));
+      parts.push(el("ul", { class: "email-attachments", "aria-label": "Attachments" }, message.attachments.map((file) => {
+        const name = file.filename || file.content_type;
+        const params = new URLSearchParams({ ref: message.ref, part: String(file.part) });
+        return el("li", {}, [el("a", { class: "email-attachment", href: `/api/email/attachment?${params}`, download: name,
+          title: `Download ${name} (${file.content_type})` }, [glyph("clip"),
+          el("span", { class: "email-attachment-name", text: name }),
+          el("span", { class: "meta", text: size(file.size) })])]);
+      })));
     }
     if (message.remote_images) {
       parts.push(el("p", { class: "meta email-notice", text: `${message.remote_images} remote ${message.remote_images === 1 ? "image was" : "images were"} blocked, so the sender cannot tell you opened this.` }));
@@ -349,7 +492,7 @@ export function emailWorkspace(overview) {
     const body = el("div", { class: "email-body" });
     const show = (mode) => {
       state.frame?.dispose?.();
-      state.frame = mode === "html" ? htmlFrame(message.html) : null;
+      state.frame = mode === "html" ? htmlFrame(message.html, mailto) : null;
       body.replaceChildren(state.frame || linkified(message.text || ""));
       for (const button of toggle.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
     };
@@ -374,8 +517,10 @@ export function emailWorkspace(overview) {
       node.classList.toggle("email-workspace-empty", !accounts.length);
       for (const id of Object.keys(state.folders)) if (!accounts.some((a) => a.id === id)) delete state.folders[id];
       if (state.view === "folder" && !accounts.some((a) => a.id === state.account)) showOverview();
+      state.senders = null;
       drawRail();
       for (const account of accounts) if (!state.folders[account.id]) refreshFolders(account.id);
+      if (accounts.length) refreshDrafts();
     },
     showOverview,
     openFolder,
@@ -395,6 +540,7 @@ export function emailWorkspace(overview) {
     dispose() {
       state.listToken++;
       state.readToken++;
+      closeComposer();
       state.frame?.dispose?.();
     },
   };

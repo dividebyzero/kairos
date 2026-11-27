@@ -59,6 +59,44 @@
     html: message.uid % 2 === 0 ? `<div style="font-family:Georgia,serif;color:#333"><p>Hi Alex,</p><p><b>${message.subject}.</b> Here are the details we talked about.</p>`
       + `<table cellpadding="6" style="border-collapse:collapse;border:1px solid #ddd"><tr><td>When</td><td>Thursday, 2 pm</td></tr><tr><td>Where</td><td>Studio B</td></tr></table>`
       + `<p>The full plan is <a href="https://example.test/plan" target="_blank" rel="noopener noreferrer">on the shared page</a>.</p><p>Thanks,<br>${message.from.name}</p></div>` : null });
+  // Drafts in the Email workspace's composer: kept in memory for the visit.
+  const mailDrafts = state.mailDrafts ||= [];
+  const mailMutate = (route, method, body) => {
+    const [, , , , id, sub, fileId] = route.split("/");
+    const draft = mailDrafts.find(d => d.id === id);
+    const touch = d => Object.assign(d, { updated_at: Date.now() / 1000 });
+    if (route === "/api/email/drafts" && method === "POST") {
+      const source = body.ref ? mailMessages().find(m => m.ref === body.ref) : null;
+      const reply = source && body.mode !== "forward";
+      const fresh = { id: `d${Date.now().toString(16)}${mailDrafts.length}`, from: "alex@example.test", mode: body.mode || "new", source_ref: body.ref || null,
+        to: reply ? `${source.from.name} <${source.from.address}>` : "", cc: "", bcc: "",
+        subject: source ? `${body.mode === "forward" ? "Fwd" : "Re"}: ${source.subject}` : "",
+        body: source ? `\n\nOn ${source.date_header}, ${source.from.name} wrote:\n> ${source.subject}.` : "",
+        in_reply_to: reply ? source.message_id : "", references: "", attachments: [],
+        forwarded: body.mode === "forward" && source?.has_attachments ? [{ part: 3, filename: "Garden plan.pdf", content_type: "application/pdf", size: 482113 }] : [],
+        created_at: Date.now() / 1000, updated_at: Date.now() / 1000 };
+      mailDrafts.unshift(fresh);
+      return fresh;
+    }
+    if (!draft) return { _status: 404, detail: "Draft not found" };
+    if (!sub && method === "PUT") {
+      const { from_account, ...rest } = body;
+      return touch(Object.assign(draft, rest, from_account ? { from: from_account } : {},
+        Array.isArray(body.forwarded) ? { forwarded: draft.forwarded.filter(f => body.forwarded.includes(f.part)) } : {}));
+    }
+    if (!sub && method === "DELETE") { mailDrafts.splice(mailDrafts.indexOf(draft), 1); return { ok: true }; }
+    if (sub === "send" && method === "POST") {
+      if (!draft.to.trim() && !draft.cc.trim() && !draft.bcc.trim()) return { _status: 400, detail: "Enter at least one recipient" };
+      mailDrafts.splice(mailDrafts.indexOf(draft), 1);
+      return { ok: true, from: draft.from, message_id: "<demo@example.test>", sent_copy: true };
+    }
+    if (sub === "attachments" && method === "POST") {
+      draft.attachments.push({ id: `f${draft.attachments.length + 1}`, filename: "Attached file", content_type: "application/octet-stream", size: 2048 });
+      return touch(draft);
+    }
+    if (sub === "attachments" && method === "DELETE") { draft.attachments = draft.attachments.filter(f => f.id !== fileId); return touch(draft); }
+    return undefined;
+  };
   const projects = [{ id: "p1", name: "Workspace design", document_ids: ["d1", "d2"], instructions: "Keep it clear." }];
   const forgeProjects = [
     { id: 'fp1', name: 'Kairos garden', path: 'C:\\Users\\Alex\\Documents\\Kairos Projects\\garden', added_at: now - 90000, last_opened_at: now - 600 },
@@ -307,6 +345,7 @@
     return { name: 'example-com-click', description, body, steps, labels, content: `---\ndescription: ${description}\n---\n\n${body}` };
   }
   function mutate(route, method, body = {}, query = {}) {
+    if (state.emailWorkspace && route.startsWith("/api/email/drafts")) { const answer = mailMutate(route, method, body); if (answer !== undefined) return answer; }
     if (route.startsWith("/api/vault/") || route.startsWith("/api/file-checkpoints/vault-")) { const answer = vaultMutate(route, method, body); if (answer !== undefined) return answer; }
     const organization = route.match(/^\/api\/agents\/conversations\/(agent|team)\/([^/]+)$/);
     if (organization && method === 'POST') {
@@ -1507,6 +1546,9 @@
       const hits = mailMessages(folder).filter(m => !q || q.split(/\s+/).every(w => `${m.subject} ${m.from.name} ${m.from.address}`.toLowerCase().includes(w)));
       return { folder, page, page_size: size, total: hits.length, query: q, messages: hits.slice((page - 1) * size, page * size) };
     }
+    if (state.emailWorkspace && route === "/api/email/compose/accounts") return { accounts: [{ email: "alex@example.test", via: "Email tab", can_send: true, note: "" }] };
+    if (state.emailWorkspace && route === "/api/email/drafts") return { drafts: mailDrafts };
+    if (state.emailWorkspace && route.startsWith("/api/email/drafts/")) return mailDrafts.find(d => d.id === route.split("/")[4]) || { _status: 404, detail: "Draft not found" };
     if (state.emailWorkspace && route === "/api/email/message") {
       const message = mailMessages().concat(mailMessages("Archive")).find(m => m.ref === url.searchParams.get("ref"));
       return message ? mailBody(message) : { _status: 404, detail: "Email not found" };

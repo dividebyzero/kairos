@@ -136,3 +136,49 @@
   .email-reader-meta { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .email-reader-meta dd { margin-bottom: 6px; }
 }
+
+/* -- Composing (static/js/emailCompose.js) ----------------------------------------------------------- */
+.email-compose-button { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 40px; }
+.email-compose-button .email-glyph { width: 16px; height: 16px; }
+.email-reader-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
+a.email-attachment { color: var(--rd-ink); text-decoration: none; }
+a.email-attachment:hover { border-color: var(--rd-line-strong); background: var(--rd-surface-solid); }
+a.email-attachment:focus-visible { outline: 2px solid var(--rd-focus); outline-offset: 2px; }
+.email-compose { display: flex; flex-direction: column; gap: 0; }
+.email-compose-head { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; }
+.email-compose-title { flex: 1; margin: 0; font-family: var(--rd-font-title); font-style: italic; font-weight: 500; font-size: 26px; line-height: 1.15; }
+.email-compose-title:focus { outline: none; }
+.email-compose-row { display: flex; align-items: center; gap: 10px; min-height: 44px; border-bottom: 1px solid var(--rd-line); }
+.email-compose-row[hidden] { display: none; }
+.email-compose-label { flex: none; width: 56px; font-size: 13px; color: var(--rd-ink-dim); }
+.email-compose-row > :is(input, select) {
+  flex: 1; min-width: 0; min-height: 40px; padding: 0 2px; border: 0; border-radius: 0; background: transparent;
+  color: var(--rd-ink); font: inherit; font-size: 14.5px; box-shadow: none;
+}
+.email-compose-row > :is(input, select):focus-visible { outline: 2px solid var(--rd-focus); outline-offset: -2px; border-radius: 6px; }
+.email-compose-copies { flex: none; font-size: 12.5px; }
+.email-compose > textarea {
+  min-height: 260px; margin: 12px 0 0; padding: 12px; resize: vertical; border: 1px solid var(--rd-line); border-radius: var(--rd-radius-field);
+  background: var(--rd-surface-solid); color: var(--rd-ink); font: 14.5px/1.55 var(--rd-font-ui);
+}
+.email-compose-files { margin: 12px 0 0; }
+.email-compose-files[hidden] { display: none; }
+.email-compose-files .email-attachment { padding-right: 2px; }
+.email-chip-remove.email-icon-btn { width: 28px; height: 28px; }
+.email-chip-remove .email-glyph { width: 14px; height: 14px; }
+.email-compose-error { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); font-size: 13.5px; }
+.email-compose-error[hidden] { display: none; }
+.email-compose-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.email-compose-foot .btn { display: inline-flex; align-items: center; gap: 6px; }
+.email-compose-foot .email-glyph { width: 16px; height: 16px; }
+.email-compose-send { min-width: 96px; justify-content: center; }
+.email-compose-spacer { flex: 1; }
+.email-compose-status { font-size: 12.5px; }
+@media (max-width: 768px) {
+  .email-compose-button { min-height: 44px; }
+  .email-compose-row { min-height: 48px; }
+  .email-compose-row > :is(input, select) { font-size: 16px; }
+  .email-compose > textarea { font-size: 16px; min-height: 220px; }
+  .email-compose-foot .btn, .email-reader-actions .btn { min-height: 44px; }
+  .email-chip-remove.email-icon-btn { width: 44px; height: 44px; }
+}

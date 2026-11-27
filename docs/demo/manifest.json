@@ -1,7 +1,7 @@
 {
  "built": {
-  "app.js": "cc13cb7eef648a83cab9eb3716a185a0472ab5fb5bad1ad8fff563d00f00717f",
-  "fixtures.js": "faeeddd765e1979b72e099915cd2797102c875d0aa8e4f848025e7d638be9dc6",
+  "app.js": "28908db336dfa6dd25aba813a98649073a35b6cb322a29bdb6c28d0a333c2184",
+  "fixtures.js": "e1b78f2e1ab379b9c91a4b68742589a3ab42065902baca28374d71cb15c06bd9",
   "index.html": "090d623523ce7160f1fe569ed40b99cff54624090210b383f6354d6eb37d7c4f",
   "shim.js": "d50beea85eb298f1210b294154d27f58f765a5bfcce802c5b3c16a84c0b1fd70",
   "static/css/agent-ecosystem.css": "b40994f8cd2083cc7dbbce7b6ef625dfaef1013079488f5ca9caafb6d80ebad4",
@@ -44,7 +44,7 @@
   "static/css/bots.css": "31647b592a21a0c7a31951829655a3b4c46b04b4ab37436aea164348fd429cb0",
   "static/css/chat.css": "b5c9a617262c5fd2811dd7d8ccb0f6a942c55a51bf9dcf11ae9b66211f5a6576",
   "static/css/design-canvas.css": "986b6f0f07935f32b23d56c22893615016d6fc3e9524d83168f3b47036db70d2",
-  "static/css/email-workspace.css": "49207648ed4be50f5a11847b2a5d8a985cf41039ee38253709a76d4c3c430a3b",
+  "static/css/email-workspace.css": "88787b6ecb51e037cf7209289409396692da2bfdae6b36567401ae1b48bd4eb3",
   "static/css/interface.css": "831f209cd33200db7f319b288610374571556aa3a8a35bec2119f5841c5fca7e",
   "static/css/kairos-theme.css": "1bdb893d3116152688ee36c5c15a0f8ef4b87ec4994a4f72c5fbad480158af93",
   "static/css/mascot.css": "f0826bd9e408ab3333ec335e607e7d3bda38e1c9599fa724bdf1f3a239670d7f",
@@ -1079,7 +1079,7 @@
   "tabs/studio/view.css": "5dcdbf9196903a1fcb375f434bd164dcdbf8c542ea3b3f3e96d5b822b70e7e83"
  },
  "sources": {
-  "demo/fixtures.js": "faeeddd765e1979b72e099915cd2797102c875d0aa8e4f848025e7d638be9dc6",
+  "demo/fixtures.js": "e1b78f2e1ab379b9c91a4b68742589a3ab42065902baca28374d71cb15c06bd9",
   "demo/shim.js": "d50beea85eb298f1210b294154d27f58f765a5bfcce802c5b3c16a84c0b1fd70",
   "scripts/build_site_demo.py": "62293abd875c0ee4ec573ea4a9c2c6539e6950af04230804345d6d5576183e0e",
   "static/css/agent-ecosystem.css": "b40994f8cd2083cc7dbbce7b6ef625dfaef1013079488f5ca9caafb6d80ebad4",
@@ -1122,7 +1122,7 @@
   "static/css/bots.css": "d8c26ca9f829310713c61251dc68cf245c7c63288754d5f0b9bec93d1114bbb9",
   "static/css/chat.css": "b5c9a617262c5fd2811dd7d8ccb0f6a942c55a51bf9dcf11ae9b66211f5a6576",
   "static/css/design-canvas.css": "986b6f0f07935f32b23d56c22893615016d6fc3e9524d83168f3b47036db70d2",
-  "static/css/email-workspace.css": "49207648ed4be50f5a11847b2a5d8a985cf41039ee38253709a76d4c3c430a3b",
+  "static/css/email-workspace.css": "88787b6ecb51e037cf7209289409396692da2bfdae6b36567401ae1b48bd4eb3",
   "static/css/interface.css": "831f209cd33200db7f319b288610374571556aa3a8a35bec2119f5841c5fca7e",
   "static/css/kairos-theme.css": "47403c4ddce3e17cee1ade683be1a260d786d2a5ac63bd843d4aa1a03f6b6ac0",
   "static/css/mascot.css": "f0826bd9e408ab3333ec335e607e7d3bda38e1c9599fa724bdf1f3a239670d7f",
@@ -1405,7 +1405,8 @@
   "static/js/ecosystemArt.js": "c2e07779479268705a6e67a33c498d5f94bcb6cd8f07d56eb26d6868c93502d8",
   "static/js/ecosystemAvatar.js": "8290519cb1308794fde401bb3bc83ee3a11aef60b6e75e150457385da34f7d12",
   "static/js/ecosystemModel.js": "ba9065a70f2490cbe351f035664a2d1aaecc8c7b1a03291913d44a96cd556920",
-  "static/js/emailWorkspace.js": "725dda5e128664b6bc43ce1ee8f01ddf67de5a8e0dcb80f4bfde8805355088cb",
+  "static/js/emailCompose.js": "f75654a9165f173486e27852d2258b0c2413c324f21f25eaca832992bf4f5fd9",
+  "static/js/emailWorkspace.js": "6eebff66d4e0f87ad90bce840343b5547f794eeb85c9956e5f4165ad3cfdaab1",
   "static/js/floatingProgress.js": "bc1e3decc9189539d2313ea77ee3eb123bb39a4dd32b9786c4f976b32f86b025",
   "static/js/forgeAppPreview.js": "d38ed752a5f4ad33bbe940b6f177f5941f0f2de3f57079a9f37ab1fa577afe28",
   "static/js/forgeCharts.js": "03cee0a120920ea34b55a4d1d1e02a9a6cf8458c889778af71d6870a3d689384",

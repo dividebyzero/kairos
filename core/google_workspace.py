@@ -947,13 +947,7 @@ async def calendar_action(action: str, *, calendar_id: str = "primary", event_id
 async def send_gmail(account: str, to: list[str], subject: str, body: str,
                      cc: list[str] | None = None, in_reply_to: str | None = None, user: str | None = None) -> dict:
     """Send one plain-text message as the given connected Google account."""
-    data = _state()
-    ident = resolve_account(user, account)
-    record = data["accounts"][ident]
-    if GMAIL_SEND_SCOPE not in (record.get("granted_scopes") or []):
-        raise GoogleError(f"Reconnect {record.get('email') or 'this account'} in Library to allow sending email", 409)
     message = EmailMessage()
-    message["From"] = record.get("email") or ""
     message["To"] = ", ".join(to)
     if cc:
         message["Cc"] = ", ".join(cc)
@@ -962,6 +956,19 @@ async def send_gmail(account: str, to: list[str], subject: str, body: str,
         message["In-Reply-To"] = in_reply_to
         message["References"] = in_reply_to
     message.set_content(body)
+    return await send_gmail_mime(account, message, user=user)
+
+
+async def send_gmail_mime(account: str, message: EmailMessage, user: str | None = None) -> dict:
+    """Send a built message as the given connected Google account; From is always that account."""
+    data = _state()
+    ident = resolve_account(user, account)
+    record = data["accounts"][ident]
+    if GMAIL_SEND_SCOPE not in (record.get("granted_scopes") or []):
+        raise GoogleError(f"Reconnect {record.get('email') or 'this account'} in Library to allow sending email", 409)
+    del message["From"]
+    message["From"] = record.get("email") or ""
     raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
     result = await request("gmail", "POST", "/users/me/messages/send", body={"raw": raw}, account=ident)
-    return {"id": result.get("id"), "thread_id": result.get("threadId"), "from": record.get("email")}
+    return {"id": result.get("id"), "thread_id": result.get("threadId"), "from": record.get("email"),
+            **({"message_id": message["Message-ID"]} if message["Message-ID"] else {})}
