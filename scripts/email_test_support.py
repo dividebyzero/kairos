@@ -45,6 +45,7 @@ class FakeImap:
         self.folders, self.validity, self.selected, self.literal, self.commands = folders, validity, None, None, []
         self.appended = []
         self.caps = {"IMAP4REV1", "MOVE", "UIDPLUS"}
+        self.copyuid = None
 
     def capability(self):
         return "OK", [" ".join(sorted(self.caps)).encode()]
@@ -85,6 +86,9 @@ class FakeImap:
         return "OK", [str(len(self.folders[path])).encode()]
 
     def response(self, code):
+        if code == "COPYUID":
+            answer, self.copyuid = self.copyuid, None
+            return code, [answer.encode()] if answer else [None]
         return code, [self.validity.encode()]
 
     def uid(self, command, *args):
@@ -134,8 +138,12 @@ class FakeImap:
             messages[:] = [m for m in messages if not (m["uid"] in uids and m.get("deleted"))]
             return "OK", [b""]
         target = self.folders[unquote(args[0])]
+        new = []
         for m in chosen:
-            target.append({**m, "uid": max((t["uid"] for t in target), default=0) + 1})
+            new.append(max((t["uid"] for t in target), default=0) + 1)
+            target.append({**m, "uid": new[-1]})
+        if "UIDPLUS" in self.caps and chosen:
+            self.copyuid = f"{self.validity} {','.join(str(m['uid']) for m in chosen)} {','.join(map(str, new))}"
         if command == "MOVE":
             messages[:] = [m for m in messages if m["uid"] not in uids]
         return "OK", [b""]

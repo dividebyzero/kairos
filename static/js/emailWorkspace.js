@@ -127,6 +127,8 @@ export function emailWorkspace(overview) {
     el("footer", { class: "email-pager" }, [range, el("div", { class: "email-pager-buttons" }, [newer, older])]),
   ]);
   const pager = listPane.querySelector(".email-pager");
+  const undoBar = el("div", { class: "email-undo", role: "status", "aria-live": "polite", hidden: true });
+  pager.before(undoBar);
   const bar = selectionBar({
     onAction: (action) => act(action, [...state.selected]),
     onMove: (path, name) => act("move", [...state.selected], { folder: path, folderName: name.trim() }),
@@ -183,10 +185,10 @@ export function emailWorkspace(overview) {
     draftsButton.append(glyph("edit"), el("span", { class: "email-rail-name", text: "Drafts" }));
     if (state.drafts.length) draftsButton.append(el("span", { class: "email-rail-count", text: String(state.drafts.length), "aria-label": `${state.drafts.length} drafts` }));
     let unified = null;
-    if (state.accounts.length > 1) {
+    if (ready().length > 1) {
       unified = el("button", { type: "button", class: "email-rail-item email-rail-unified",
         "aria-current": state.view === "unified" ? "page" : "false", onclick: () => showUnified() });
-      const unread = state.accounts.reduce((sum, a) => sum + ((state.folders[a.id]?.list || []).find((f) => f.role === "inbox")?.unread || 0), 0);
+      const unread = ready().reduce((sum, a) => sum + ((state.folders[a.id]?.list || []).find((f) => f.role === "inbox")?.unread || 0), 0);
       unified.append(glyph("inbox"), el("span", { class: "email-rail-name", text: "All inboxes" }));
       if (unread) unified.append(el("span", { class: "email-rail-count", text: String(unread), "aria-label": `${unread} unread` }));
     }
@@ -197,6 +199,11 @@ export function emailWorkspace(overview) {
     const entry = state.folders[account.id] || { status: "loading" };
     const heading = el("h3", { class: "email-rail-account", text: account.email, title: account.email });
     const items = el("ul", { class: "email-rail-folders" });
+    if (!account.ready) {
+      items.append(el("li", { class: "email-rail-note" }, [
+        el("p", { class: "meta", text: "Gmail needs your permission before Kairos can show this mailbox." }), allowButton(account)]));
+      return el("section", { class: "email-rail-group", "aria-label": account.email }, [heading, items]);
+    }
     if (entry.status === "loading") items.append(el("li", { class: "meta email-rail-note", text: "Loading folders…" }));
     if (entry.status === "error") {
       items.append(folderItem(account, { path: "INBOX", name: "Inbox", depth: 0, selectable: true }),
@@ -218,6 +225,68 @@ export function emailWorkspace(overview) {
     button.append(el("span", { class: "email-rail-name", text: folder.name }));
     if (folder.unread) button.append(el("span", { class: "email-rail-count", text: String(folder.unread), "aria-label": `${folder.unread} unread` }));
     return el("li", {}, [button]);
+  }
+
+  function ready() {
+    return state.accounts.filter((a) => a.ready);
+  }
+
+  // Signs in to Google again for this account, adding permission to read and organize its mail.
+  function allowButton(account) {
+    const button = el("button", { type: "button", class: "btn primary email-allow", text: "Allow access" });
+    button.addEventListener("click", async () => {
+      const { signIn, onSignInHost } = await import("./googleWorkspace.js");
+      if (!onSignInHost()) { toast("Open Kairos on the computer it runs on to sign in to Google.", "error"); return; }
+      try {
+        await signIn(button, "Allow access", (next) => {
+          if (!(next.accounts || []).find((a) => a.id === account.id)?.can_read_mail) return false;
+          toast(`${account.email} is ready`, "success");
+          refreshAccounts();
+          return true;
+        }, { add: true, account: account.id, mail: true });
+      } catch (error) {
+        toast(error.message || "Google sign-in failed", "error");
+      }
+    });
+    return button;
+  }
+
+  async function refreshAccounts() {
+    let accounts = state.accounts;
+    try {
+      accounts = (await api("/api/email/workspace/accounts")).accounts;
+    } catch {
+      return state.accounts;
+    }
+    state.accounts = accounts;
+    // Without an account there is nothing to browse: the overview keeps the whole width, as before.
+    node.classList.toggle("email-workspace-empty", !accounts.length);
+    for (const id of Object.keys(state.folders)) if (!ready().some((a) => a.id === id)) delete state.folders[id];
+    if (state.view === "folder" && !ready().some((a) => a.id === state.account)) showOverview();
+    state.senders = null;
+    drawRail();
+    for (const account of ready()) if (!state.folders[account.id]) refreshFolders(account.id);
+    if (accounts.length) refreshDrafts();
+    return accounts;
+  }
+
+  // The steps the server gave to put archived or trashed mail back, behind one Undo button.
+  let undoTimer = null;
+  function offerUndo(label, steps) {
+    clearTimeout(undoTimer);
+    const button = el("button", { type: "button", class: "btn quiet email-undo-button", text: "Undo" });
+    button.addEventListener("click", async () => {
+      clearTimeout(undoTimer);
+      undoBar.hidden = true;
+      let restored = 0;
+      for (const step of steps) restored += (await changeMail(step.action, step.refs, { folder: step.folder, quiet: true })).changed.length;
+      if (restored) toast("Put back", "success");
+      if (state.view === "folder" || state.view === "unified") loadList(state.page);
+      for (const account of new Set(steps.map((s) => s.account_id))) if (state.folders[account]) refreshFolders(account);
+    });
+    undoBar.replaceChildren(el("span", { text: label }), button);
+    undoBar.hidden = false;
+    undoTimer = setTimeout(() => { undoBar.hidden = true; }, 10000);
   }
 
   async function refreshFolders(accountId) {
@@ -266,9 +335,15 @@ export function emailWorkspace(overview) {
   // One change for the person, reflected at once: flags in place, moved messages out of the list.
   async function act(action, refs, options = {}) {
     if (!refs.length) return;
-    const { changed } = await changeMail(action, refs, options);
+    const moving = ["archive", "trash", "move"].includes(action);
+    const { changed, undo, label } = await changeMail(action, refs, { ...options, quiet: options.quiet || moving });
     if (!changed.length) return;
-    const gone = new Set(["archive", "trash", "move"].includes(action) ? changed : []);
+    if (moving) {
+      const text = changed.length > 1 ? `${label} (${changed.length})` : label;
+      if (undo.length && action !== "move") offerUndo(text, undo);
+      else toast(text, "success");
+    }
+    const gone = new Set(moving ? changed : []);
     const flag = { read: ["seen", true], unread: ["seen", false], star: ["flagged", true], unstar: ["flagged", false] }[action];
     const affected = new Set(changed.map(accountOf));
     const focused = document.activeElement?.closest?.(".email-list > li");
@@ -596,6 +671,19 @@ export function emailWorkspace(overview) {
     const sync = () => { star.textContent = listed().flagged ? "Unstar" : "Star"; star.setAttribute("aria-pressed", String(!!listed().flagged)); };
     sync();
     const parts = [readerBack(), el("h2", { class: "email-reader-subject", tabindex: "-1", text: message.subject || "(no subject)" }), actions, manage, meta];
+    if (message.thread?.length > 1) {
+      // The rest of a Gmail conversation, oldest first; choosing one opens it here.
+      parts.push(el("section", { class: "email-thread", "aria-label": "Conversation" }, [
+        el("h3", { class: "email-thread-title", text: `Conversation (${message.thread.length})` }),
+        el("ol", { class: "email-thread-list" }, message.thread.map((item) => {
+          const button = el("button", { type: "button", class: "email-thread-item", "aria-current": item.current ? "true" : "false",
+            disabled: item.current, onclick: () => openMessage(item.ref) });
+          button.append(el("span", { class: "email-thread-from", text: person(item.from) || item.from_header || "" }),
+            el("time", { class: "meta", datetime: item.date || "", text: shortDate(item.date) }),
+            el("span", { class: "email-thread-snippet", text: item.snippet || item.subject || "" }));
+          return el("li", {}, [button]);
+        }))]));
+    }
     if (message.attachments?.length) {
       parts.push(el("ul", { class: "email-attachments", "aria-label": "Attachments" }, message.attachments.map((file) => {
         const name = file.filename || file.content_type;
@@ -635,16 +723,11 @@ export function emailWorkspace(overview) {
 
   return {
     node,
-    setAccounts(accounts) {
-      state.accounts = accounts;
-      // Without an account there is nothing to browse: the overview keeps the whole width, as before.
-      node.classList.toggle("email-workspace-empty", !accounts.length);
-      for (const id of Object.keys(state.folders)) if (!accounts.some((a) => a.id === id)) delete state.folders[id];
-      if (state.view === "folder" && !accounts.some((a) => a.id === state.account)) showOverview();
-      state.senders = null;
-      drawRail();
-      for (const account of accounts) if (!state.folders[account.id]) refreshFolders(account.id);
-      if (accounts.length) refreshDrafts();
+    refreshAccounts,
+    // With mail ready the tab opens on the first inbox; otherwise on Important today.
+    openFirstInbox() {
+      const first = ready()[0];
+      if (first) openFolder(first.id, "INBOX", "Inbox");
     },
     showOverview,
     openFolder,

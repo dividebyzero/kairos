@@ -3,19 +3,20 @@
 Every message is named by an opaque reference that the UI, routes and agent
 tools all share. IMAP references are `imap:<account>:<folder>:<UIDVALIDITY>:<UID>`
 (folder base64url-encoded), so a renumbered mailbox can never point an old
-reference at a different message. Gmail (M4) adds `gmail:<account>:<id>` and
-its own provider behind `_provider()`; callers do not change.
+reference at a different message. Gmail references are `gmail:<account>:<id>`
+(services/mail_gmail.py). The `a*` functions serve both: IMAP in a worker
+thread, Gmail on the event loop its Google tokens belong to.
 
 Reading never changes the mailbox: every fetch is a PEEK, so opening a message
 leaves it unread until a person or agent marks it (M3).
 """
+import asyncio
 import base64
 import email
 import email.utils
 import imaplib
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -46,6 +47,8 @@ ARCHIVE_NAMES = {"archive", "archives", "archiv", "inbox.archive", "archivo", "a
 FLAG_ACTIONS = {"read": ("\\Seen", True), "unread": ("\\Seen", False), "star": ("\\Flagged", True),
                 "unstar": ("\\Flagged", False), "answered": ("\\Answered", True)}
 MOVE_ACTIONS = ("archive", "trash", "move")
+# Undo steps only Gmail needs: its message ids survive a move, so undo puts labels back.
+GMAIL_ACTIONS = ("inbox", "untrash")
 MAX_BATCH = 500
 UNIFIED_MAX = 500
 _ROLE_FLAGS = {b"\\drafts": "drafts", b"\\sent": "sent", b"\\archive": "archive", b"\\all": "all",
@@ -58,6 +61,10 @@ class MailboxError(Exception):
 
 class StaleReference(MailboxError):
     """The folder was renumbered (UIDVALIDITY changed) since the reference was made."""
+
+
+class NeedsPermission(MailboxError):
+    """A Google account has not allowed Kairos to read its mail yet."""
 
 
 @dataclass(frozen=True)
@@ -73,10 +80,24 @@ class MessageRef:
         return f"{self.provider}:{self.account_id}:{folder}:{self.uidvalidity}:{self.uid}"
 
 
+@dataclass(frozen=True)
+class GmailRef:
+    account_id: str
+    message_id: str
+    provider: str = "gmail"
+
+    def __str__(self) -> str:
+        return f"gmail:{self.account_id}:{self.message_id}"
+
+
 _REF = re.compile(r"^imap:([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{0,1400}):(\d{1,20}):(\d{1,20})$")
+_GMAIL_REF = re.compile(r"^gmail:([A-Za-z0-9_-]{1,64}):([A-Za-z0-9]{1,64})$")
 
 
-def parse_ref(ref: str) -> MessageRef:
+def parse_ref(ref: str) -> "MessageRef | GmailRef":
+    gmail = _GMAIL_REF.match(ref or "")
+    if gmail:
+        return GmailRef(gmail.group(1), gmail.group(2))
     match = _REF.match(ref or "")
     if not match or int(match.group(4)) < 1:
         raise ValueError("Invalid message reference")
@@ -123,48 +144,126 @@ def apply(refs: list[str], action: str, folder: Optional[str] = None) -> dict:
     """The one way to change a mailbox, for the person's buttons and (M5) agents behind the permission gate:
     read/unread/star/unstar/answered, or archive/trash/move (to `folder`). Each message's account and folder
     are taken from its reference. {"done": n, "failed": [{"ref", "detail"}], "targets": {account: folder}}."""
-    if action not in FLAG_ACTIONS and action not in MOVE_ACTIONS:
+    if action not in FLAG_ACTIONS and action not in MOVE_ACTIONS and action not in GMAIL_ACTIONS:
         raise ValueError("Unknown action")
     if action == "move":
         _check_folder(folder or "")
     parsed = list({str(r): r for r in (parse_ref(ref) for ref in refs)}.values())
     if not parsed or len(parsed) > MAX_BATCH:
         raise ValueError(f"Choose 1 to {MAX_BATCH} messages")
-    done, failed, targets = 0, [], {}
+    done, failed, targets, undo = 0, [], {}, []
     for account_id in dict.fromkeys(r.account_id for r in parsed):
         group = [r for r in parsed if r.account_id == account_id]
         try:
+            if any(isinstance(r, GmailRef) for r in group) or action in GMAIL_ACTIONS:
+                raise ValueError("This change is not available for this account")
             result = _provider(account_id).apply(group, action, folder)
         except (KeyError, ValueError, MailboxError, imaplib.IMAP4.error, OSError) as e:
             failed += [{"ref": str(r), "detail": str(e.args[0] if isinstance(e, KeyError) and e.args else e)[:300]} for r in group]
             continue
         done += result["done"]
         failed += result["failed"]
+        undo += result.get("undo", [])
         if result.get("target"):
             targets[account_id] = result["target"]
-    return {"done": done, "failed": failed, "targets": targets}
+    return {"done": done, "failed": failed, "targets": targets, "undo": undo}
 
 
-def unified_inbox(account_ids: list[str], page: int = 1, page_size: int = PAGE_SIZE, query: str = "") -> dict:
-    """Every account's INBOX, newest first by date. Each account is asked in parallel; one that fails is
-    named in `errors` rather than emptying the list. Only the newest UNIFIED_MAX per account are merged."""
+# -- async entry points: IMAP in a worker thread, Gmail on the event loop ------------------------
+
+def kind(account_id: str) -> Optional[str]:
+    """"imap", "gmail" or None, from where the account is stored."""
+    from services.email_service import email_service
+    if email_service.get_account(account_id) is not None:
+        return "imap"
+    from core import google_workspace as google
+    return "gmail" if account_id in (google._state().get("accounts") or {}) else None
+
+
+def _gmail(account_id: str):
+    from core import google_workspace as google
+    from services.mail_gmail import GmailProvider
+    record = (google._state().get("accounts") or {}).get(account_id)
+    if record is None:
+        raise KeyError("Email account not found")
+    if google.GMAIL_MODIFY_SCOPE not in (record.get("granted_scopes") or []):
+        raise NeedsPermission(f"Allow Kairos to read {record.get('email') or 'this account'}'s mail first.")
+    return GmailProvider(account_id)
+
+
+async def alist_folders(account_id: str) -> list[dict]:
+    if kind(account_id) == "gmail":
+        return await _gmail(account_id).list_folders()
+    return await asyncio.to_thread(list_folders, account_id)
+
+
+async def alist_messages(account_id: str, folder: str = "INBOX", page: int = 1, page_size: int = PAGE_SIZE,
+                         query: str = "") -> dict:
+    if kind(account_id) == "gmail":
+        return await _gmail(account_id).list_messages(_check_folder(folder), max(1, int(page)),
+                                                      max(1, min(int(page_size), MAX_PAGE_SIZE)), _clean_query(query))
+    return await asyncio.to_thread(list_messages, account_id, folder, page, page_size, query)
+
+
+async def aread_message(ref: str) -> dict:
+    parsed = parse_ref(ref)
+    if isinstance(parsed, GmailRef):
+        return await _gmail(parsed.account_id).read_message(parsed)
+    return await asyncio.to_thread(read_message, ref)
+
+
+async def aread_attachments(ref: str, parts: list[int]) -> list[dict]:
+    parsed = parse_ref(ref)
+    if isinstance(parsed, GmailRef):
+        return await _gmail(parsed.account_id).read_attachments(parsed, parts)
+    return await asyncio.to_thread(read_attachments, ref, parts)
+
+
+async def aapply(refs: list[str], action: str, folder: Optional[str] = None) -> dict:
+    """apply() for every provider. Each result carries `undo`: the steps that put moved mail back."""
+    if action not in FLAG_ACTIONS and action not in MOVE_ACTIONS and action not in GMAIL_ACTIONS:
+        raise ValueError("Unknown action")
+    if action == "move":
+        _check_folder(folder or "")
+    parsed = list({str(r): r for r in (parse_ref(ref) for ref in refs)}.values())
+    if not parsed or len(parsed) > MAX_BATCH:
+        raise ValueError(f"Choose 1 to {MAX_BATCH} messages")
+    gmail = [r for r in parsed if isinstance(r, GmailRef)]
+    imap = [str(r) for r in parsed if not isinstance(r, GmailRef)]
+    total = await asyncio.to_thread(apply, imap, action, folder) if imap else {"done": 0, "failed": [], "targets": {}, "undo": []}
+    for account_id in dict.fromkeys(r.account_id for r in gmail):
+        group = [r for r in gmail if r.account_id == account_id]
+        try:
+            result = await _gmail(account_id).apply(group, action, folder)
+        except Exception as e:
+            total["failed"] += [{"ref": str(r), "detail": str(e.args[0] if isinstance(e, KeyError) and e.args else e)[:300]} for r in group]
+            continue
+        total["done"] += result["done"]
+        total["failed"] += result["failed"]
+        total["undo"] += result.get("undo", [])
+        if result.get("target"):
+            total["targets"][account_id] = result["target"]
+    return total
+
+
+async def aunified_inbox(account_ids: list[str], page: int = 1, page_size: int = PAGE_SIZE, query: str = "") -> dict:
+    """Every account's INBOX, newest first by date, asked in parallel; one that fails is named in `errors`
+    rather than emptying the list. Only the newest UNIFIED_MAX per account are merged."""
     page, page_size, query = max(1, int(page)), max(1, min(int(page_size), MAX_PAGE_SIZE)), _clean_query(query)
     need = min(page * page_size, UNIFIED_MAX)
+    results = await asyncio.gather(*(alist_messages(a, "INBOX", 1, need, query) for a in account_ids), return_exceptions=True)
     rows, total, errors = [], 0, []
-    if account_ids:
-        with ThreadPoolExecutor(max_workers=min(6, len(account_ids))) as pool:
-            jobs = {a: pool.submit(lambda a=a: _provider(a).list_messages("INBOX", 1, need, query, False, None)) for a in account_ids}
-        for account_id, job in jobs.items():
-            try:
-                result = job.result()
-            except Exception as e:
-                errors.append({"account_id": account_id, "detail": str(e)[:300]})
-                continue
-            total += result["total"]
-            rows += [{**m, "account_id": account_id} for m in result["messages"]]
+    for account_id, result in zip(account_ids, results):
+        if isinstance(result, BaseException):
+            errors.append({"account_id": account_id, "detail": str(result)[:300]})
+            continue
+        total += result["total"]
+        rows += [{**m, "account_id": account_id} for m in result["messages"]]
     rows.sort(key=lambda m: m.get("ts") or 0, reverse=True)
     return {"folder": "INBOX", "page": page, "page_size": page_size, "total": min(total, UNIFIED_MAX * max(1, len(account_ids))),
             "query": query, "messages": rows[(page - 1) * page_size: page * page_size], "errors": errors}
+
+
 
 
 def append_to_sent(account_id: str, raw: bytes) -> bool:
@@ -310,15 +409,7 @@ class ImapProvider:
             raw, size = self._raw(imap, ref, ATTACHMENT_MAX_BYTES)
         if size > ATTACHMENT_MAX_BYTES:
             raise MailboxError("This message is too large to download its attachments here.")
-        wanted, found = set(parts), {}
-        for index, part in enumerate(email.message_from_bytes(raw).walk()):
-            if index in wanted and not part.is_multipart():
-                found[index] = {"part": index, "content_type": part.get_content_type(),
-                                "filename": _decode(part.get_filename() or "")[:300] or f"attachment-{index}",
-                                "data": part.get_payload(decode=True) or b""}
-        if set(found) != wanted:
-            raise KeyError("Attachment not found")
-        return [found[p] for p in parts]
+        return message_parts(raw, parts)
 
     def append_to_sent(self, raw: bytes) -> bool:
         with self._connect() as imap:
@@ -346,7 +437,7 @@ class ImapProvider:
         return found["path"]
 
     def apply(self, refs: list[MessageRef], action: str, folder: Optional[str]) -> dict:
-        done, failed = 0, []
+        done, failed, undo = 0, [], []
         with self._connect() as imap:
             target = self._destination(imap, action, folder) if action in MOVE_ACTIONS else None
             caps = set()
@@ -370,6 +461,7 @@ class ImapProvider:
                     failed += [{"ref": str(r), "detail": f"Already in {path}"} for r in group]
                     continue
                 uids = ",".join(str(r.uid) for r in group)
+                imap.response("COPYUID")  # clear any earlier answer
                 if target is None:
                     flag, on = FLAG_ACTIONS[action]
                     status, _ = imap.uid("STORE", uids, "+FLAGS.SILENT" if on else "-FLAGS.SILENT", f"({flag})")
@@ -379,9 +471,11 @@ class ImapProvider:
                     status = self._copy_and_remove(imap, uids, target, "UIDPLUS" in caps)
                 if status == "OK":
                     done += len(group)
+                    if target:
+                        undo += _undo_from_copyuid(imap, self.account["id"], group, path, target)
                 else:
                     failed += [{"ref": str(r), "detail": "The mail server refused the change"} for r in group]
-        return {"done": done, "failed": failed, "target": target}
+        return {"done": done, "failed": failed, "target": target, "undo": undo}
 
     def _copy_and_remove(self, imap, uids: str, target: str, uidplus: bool) -> str:
         """For servers without MOVE: copy, then mark and expunge exactly these UIDs. Without UIDPLUS a plain
@@ -393,6 +487,40 @@ class ImapProvider:
         if status == "OK" and uidplus:
             status, _ = imap.uid("EXPUNGE", uids)
         return status
+
+
+def _uid_set(text: str) -> list[int]:
+    out = []
+    for piece in text.split(","):
+        low, _, high = piece.partition(":")
+        out += list(range(int(low), int(high or low) + 1)) if low.isdigit() and (not high or high.isdigit()) else []
+    return out
+
+
+def _undo_from_copyuid(imap, account_id: str, group: list[MessageRef], source: str, target: str) -> list[dict]:
+    """The step that moves these messages back: the server's COPYUID names their new UIDs (UIDPLUS).
+    Without it there is no reliable undo, so none is offered."""
+    _, data = imap.response("COPYUID")
+    answer = next((d for d in data or [] if isinstance(d, bytes)), b"").decode("ascii", "replace").split()
+    if len(answer) != 3 or not answer[0].isdigit():
+        return []
+    old, new = _uid_set(answer[1]), _uid_set(answer[2])
+    moved = dict(zip(old, new)) if len(old) == len(new) else {}
+    refs = [str(MessageRef("imap", account_id, target, answer[0], moved[r.uid])) for r in group if r.uid in moved]
+    return [{"action": "move", "refs": refs, "folder": source, "account_id": account_id}] if len(refs) == len(group) else []
+
+
+def message_parts(raw: bytes, parts: list[int]) -> list[dict]:
+    """{"part", "filename", "content_type", "data"} for each part index of a raw message, as the reader numbers them."""
+    wanted, found = set(parts), {}
+    for index, part in enumerate(email.message_from_bytes(raw).walk()):
+        if index in wanted and not part.is_multipart():
+            found[index] = {"part": index, "content_type": part.get_content_type(),
+                            "filename": _decode(part.get_filename() or "")[:300] or f"attachment-{index}",
+                            "data": part.get_payload(decode=True) or b""}
+    if set(found) != wanted:
+        raise KeyError("Attachment not found")
+    return [found[p] for p in parts]
 
 
 def _find(folders: list[dict], role: str, names: set) -> Optional[dict]:

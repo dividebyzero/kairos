@@ -12,18 +12,18 @@ export async function changeMail(action, refs, { folder = null, folderName = nul
       body: JSON.stringify({ action, refs, ...(folder ? { folder } : {}) }) });
   } catch (error) {
     toast(`Not changed: ${String(error.message || "").replace(/^\d+:\s*/, "")}`, "error");
-    return { changed: [], targets: {} };
+    return { changed: [], targets: {}, undo: [], label: "" };
   }
   const failed = new Set(result.failed.map((f) => f.ref));
   const changed = refs.filter((ref) => !failed.has(ref));
+  const label = action === "move" ? `Moved to ${folderName || folder}` : DONE[action] || "Done";
   if (result.failed.length) {
     const first = result.failed[0].detail;
     toast(result.failed.length === refs.length ? `Not changed: ${first}` : `${result.failed.length} of ${refs.length} not changed: ${first}`, "error");
   } else if (!quiet) {
-    const label = action === "move" ? `Moved to ${folderName || folder}` : DONE[action];
     toast(changed.length > 1 ? `${label} (${changed.length})` : label, "success");
   }
-  return { changed, targets: result.targets };
+  return { changed, targets: result.targets, undo: result.undo || [], label };
 }
 
 // The bar shown while messages are selected: select-all for the page, the changes, Move to and Clear.
