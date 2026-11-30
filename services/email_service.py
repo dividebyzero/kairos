@@ -17,7 +17,6 @@ import smtplib
 import time
 import uuid
 from datetime import date, datetime, timezone
-from email.mime.text import MIMEText
 from email.header import decode_header
 from typing import Optional
 
@@ -27,6 +26,8 @@ from core.secret_storage import encrypt, decrypt
 import os
 
 ACCOUNTS_FILE = os.path.join(DATA_DIR, "email_accounts.json")
+# These servers put SMTP mail in Sent themselves; a second copy would be a duplicate.
+AUTO_SENT_HOSTS = ("gmail.com", "googlemail.com", "office365.com", "outlook.com")
 
 
 class EmailService:
@@ -95,12 +96,7 @@ class EmailService:
             result["imap_error"] = str(e)
 
         try:
-            if account["smtp_security"] == "ssl":
-                smtp = smtplib.SMTP_SSL(account["smtp_host"], account["smtp_port"], timeout=10)
-            else:
-                smtp = smtplib.SMTP(account["smtp_host"], account["smtp_port"], timeout=10)
-                if account["smtp_security"] == "starttls":
-                    smtp.starttls()
+            smtp = _smtp(account)
             smtp.login(account["email"], password)
             smtp.quit()
             result["smtp"] = True
@@ -113,39 +109,14 @@ class EmailService:
         self, account_id: str, folder: str = "INBOX", limit: int = 20,
         unseen_only: bool = False, since: Optional[date] = None,
     ) -> list[dict]:
-        account = self.get_account(account_id, decrypted=True)
-        if account is None:
+        """Newest first, by real UID, with the workspace reference (services/mailbox.py)."""
+        if self.get_account(account_id) is None:
             raise KeyError(f"no such account: {account_id}")
-        password = decrypt(account["password_encrypted"])
-
-        criteria = []
-        if unseen_only:
-            criteria.append("UNSEEN")
-        if since is not None:
-            criteria.append(f'SINCE "{since.strftime("%d-%b-%Y")}"')
-
-        messages = []
-        with imaplib.IMAP4_SSL(account["imap_host"], account["imap_port"], timeout=10) as imap:
-            imap.login(account["email"], password)
-            imap.select(folder, readonly=True)
-            status, data = imap.search(None, *(criteria or ["ALL"]))
-            if status != "OK":
-                return []
-            ids = data[0].split()[-max(1, min(int(limit), 200)):]  # [-0:] would be the whole mailbox
-            for msg_id in reversed(ids):
-                status, msg_data = imap.fetch(msg_id, "(FLAGS RFC822.HEADER)")
-                if status != "OK" or not msg_data or not msg_data[0]:
-                    continue
-                seen = b"\\Seen" in (msg_data[0][0] or b"")
-                msg = email.message_from_bytes(msg_data[0][1])
-                messages.append({
-                    "uid": msg_id.decode(),
-                    "from": _decode_header(msg.get("From", "")),
-                    "subject": _decode_header(msg.get("Subject", "")),
-                    "date": msg.get("Date", ""),
-                    "seen": seen,
-                })
-        return messages
+        from services import mailbox
+        page = mailbox.list_messages(account_id, folder, page=1, page_size=max(1, min(int(limit), 200)),
+                                     unseen_only=unseen_only, since=since)
+        return [{"uid": str(m["uid"]), "ref": m["ref"], "from": m["from_header"], "subject": m["subject"],
+                 "date": m["date_header"], "seen": m["seen"]} for m in page["messages"]]
 
     def list_watch_messages(self, account_id: str, *, since: float, limit: int = 100) -> list[dict]:
         """Stable UID headers for the watch. Keep the Email tab's API intact.
@@ -217,34 +188,48 @@ class EmailService:
 
     def send_message(self, account_id: str, to: str, subject: str, body: str,
                      in_reply_to: str | None = None, cc: str | None = None) -> None:
+        account = self.get_account(account_id)
+        if account is None:
+            raise KeyError(f"no such account: {account_id}")
+        from core.email_send import build_mime
+        split = lambda value: [a.strip() for a in (value or "").split(",") if a.strip()]
+        mime = build_mime({"from": account["email"], "to": split(to), "cc": split(cc), "subject": subject,
+                           "body": body, "in_reply_to": in_reply_to})
+        self.send_mime(account_id, mime, split(to) + split(cc))
+
+    def send_mime(self, account_id: str, mime, recipients: list[str]) -> None:
+        """Deliver a built message (core/email_send.build_mime) to exactly `recipients`, Bcc included."""
         account = self.get_account(account_id, decrypted=True)
         if account is None:
             raise KeyError(f"no such account: {account_id}")
-        password = decrypt(account["password_encrypted"])
-
-        msg = MIMEText(body)
-        msg["From"] = account["email"]
-        msg["To"] = to
-        msg["Subject"] = subject
-        if cc:
-            msg["Cc"] = cc
-        if in_reply_to:
-            # Threads the reply under the original in the recipient's client.
-            msg["In-Reply-To"] = in_reply_to
-            msg["References"] = in_reply_to
-
-        if account["smtp_security"] == "ssl":
-            smtp = smtplib.SMTP_SSL(account["smtp_host"], account["smtp_port"], timeout=10)
-        else:
-            smtp = smtplib.SMTP(account["smtp_host"], account["smtp_port"], timeout=10)
-            if account["smtp_security"] == "starttls":
-                smtp.starttls()
+        smtp = _smtp(account)
         try:
-            smtp.login(account["email"], password)
-            recipients = [a.strip() for a in f"{to},{cc or ''}".split(",") if a.strip()]
-            smtp.sendmail(account["email"], recipients, msg.as_string())
+            smtp.login(account["email"], decrypt(account["password_encrypted"]))
+            smtp.send_message(mime, from_addr=account["email"], to_addrs=recipients)
         finally:
             smtp.quit()
+
+    def save_sent_copy(self, account_id: str, mime):
+        """A copy in the account's Sent folder, as mail clients keep. Gmail and Office 365 file SMTP mail
+        themselves, so they are left alone ("provider"); False when the server would not take it."""
+        account = self.get_account(account_id)
+        host = (account or {}).get("imap_host", "").lower()
+        if any(host == h or host.endswith("." + h) for h in AUTO_SENT_HOSTS):
+            return "provider"
+        from services import mailbox
+        try:
+            return mailbox.append_to_sent(account_id, mime.as_bytes())
+        except Exception:
+            return False
+
+
+def _smtp(account: dict):
+    if account["smtp_security"] == "ssl":
+        return smtplib.SMTP_SSL(account["smtp_host"], account["smtp_port"], timeout=30)
+    smtp = smtplib.SMTP(account["smtp_host"], account["smtp_port"], timeout=30)
+    if account["smtp_security"] == "starttls":
+        smtp.starttls()
+    return smtp
 
 
 def _uidvalidity(imap) -> str:

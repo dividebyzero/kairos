@@ -30,6 +30,7 @@ class ClientRequest(BaseModel):
 class SignInRequest(BaseModel):
     add: bool = False
     account: str | None = None  # reconnect this account
+    mail: bool = False  # also allow the Email workspace to read and organize this account's Gmail
 
 
 class DriveActionRequest(BaseModel):
@@ -139,7 +140,7 @@ async def _calendar_scope(account: str | None = None, user: str = Depends(requir
 async def start(body: SignInRequest | None = None, user: str = Depends(require_admin)) -> dict:
     try:
         return {"url": google.start_sign_in(local_api_base() + CALLBACK, user, bool(body and body.add),
-                                            body.account if body else None)}
+                                            body.account if body else None, bool(body and body.mail))}
     except google.GoogleError as problem:
         raise HTTPException(problem.status, str(problem)) from problem
 

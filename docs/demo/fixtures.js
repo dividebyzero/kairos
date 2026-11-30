@@ -22,6 +22,124 @@
     { id: "s2", title: "Planning the week ahead", updated_at: now - 5000 },
     { id: "s3", title: "Connecting ideas across the vault", updated_at: now - 80000 },
   ];
+  // The Email workspace (state.emailWorkspace): two sample IMAP accounts with synthetic mail, kept in memory
+  // for the visit so reading, starring and moving behave like a real mailbox.
+  const mailAccounts = [
+    { id: "mail1", email: "alex@example.test", imap_host: "imap.example.test", imap_port: 993,
+      smtp_host: "smtp.example.test", smtp_port: 465, smtp_security: "ssl", created_at: now - 86400 * 30, owner: "demo" },
+    { id: "mail2", email: "alex@studio.example", imap_host: "imap.studio.example", imap_port: 993,
+      smtp_host: "smtp.studio.example", smtp_port: 465, smtp_security: "ssl", created_at: now - 86400 * 9, owner: "demo" },
+  ];
+  const mailAccount = mailAccounts[0];
+  const mailRef = (folder, uid, account = "mail1") => `imap:${account}:${btoa(unescape(encodeURIComponent(folder))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}:7:${uid}`;
+  const mailLayout = {
+    mail1: [["INBOX", "Inbox", 0, "inbox", 24], ["Drafts", "Drafts", 0, "drafts", 1], ["Sent", "Sent", 0, "sent", 18], ["Archive", "Archive", 0, "archive", 6],
+      ["Projects", "Projects", 0, null, null], ["Projects/Garden", "Garden", 1, null, 4], ["Trash", "Trash", 0, "trash", 0]],
+    mail2: [["INBOX", "Inbox", 0, "inbox", 5], ["Sent", "Sent", 0, "sent", 3], ["Archive", "Archive", 0, "archive", 0], ["Trash", "Trash", 0, "trash", 0]],
+  };
+  const mailPeople = [["Sam Rivera", "sam@example.test"], ["Priya Nair", "priya@example.test"], ["Garden club", "news@garden.example"],
+    ["Jordan Lee", "jordan@example.test"], ["Studio bookings", "bookings@studio.example"], ["Mia Chen", "mia@example.test"]];
+  const mailSubjects = ["Project check-in this afternoon", "Draft agenda for Thursday", "Seed order confirmed", "Photos from the weekend",
+    "Invoice 2026-114", "Can we move our call?", "Notes from the planning session", "Your booking for next week"];
+  const studioSubjects = ["Studio B is booked for Thursday", "New client brief", "Quote for the spring shoot", "Equipment return", "Welcome to the studio"];
+  const mailStore = state.mailStore ||= {};
+  const mailMessages = (folder = "INBOX", account = "mail1") => mailStore[`${account}:${folder}`] ||= (() => {
+    const count = (mailLayout[account].find((f) => f[0] === folder) || [])[4] || 0;
+    return Array.from({ length: count }, (_, i) => {
+      const uid = count - i;
+      const [name, address] = account === "mail2" ? ["Studio bookings", "bookings@studio.example"] : mailPeople[uid % mailPeople.length];
+      const when = new Date((now - i * 5400 - (account === "mail2" ? 4000 : 1800)) * 1000);
+      const subject = account === "mail2" ? studioSubjects[i % studioSubjects.length] : uid === 24 ? mailSubjects[0] : mailSubjects[uid % mailSubjects.length];
+      return { ref: mailRef(folder, uid, account), uid, account_id: account, folder, from: { name, address }, from_header: `${name} <${address}>`,
+        to: [{ name: "Alex", address: mailAccounts.find((a) => a.id === account).email }], cc: [], subject,
+        date: when.toISOString(), ts: when.getTime() / 1000, date_header: when.toUTCString(), message_id: `<m${uid}.${account}@example.test>`,
+        seen: folder !== "INBOX" || (account === "mail2" ? i > 0 : uid < 22), flagged: account === "mail1" && uid === 20, answered: false,
+        has_attachments: account === "mail1" && uid % 5 === 0, size: 4200 + uid * 37 };
+    });
+  })();
+  const mailFolders = (account = "mail1") => mailLayout[account].map(([path, name, depth, role, count]) => {
+    const messages = count === null ? null : mailMessages(path, account);
+    return { path, name, depth, delimiter: "/", role, selectable: count !== null,
+      unread: messages ? messages.filter((m) => !m.seen).length : null, total: messages ? messages.length : null };
+  });
+  const mailFind = (ref) => Object.values(mailStore).flat().find((m) => m.ref === ref);
+  const mailBody = (message) => ({ ...message, truncated: false, in_reply_to: "", references: "",
+    reply_to: [], cc: message.uid === 24 ? [{ name: "Priya Nair", address: "priya@example.test" }] : [],
+    remote_images: message.uid === 24 ? 2 : 0,
+    attachments: message.has_attachments ? [{ part: 3, filename: "Garden plan.pdf", content_type: "application/pdf", size: 482113, inline: false }] : [],
+    text: `Hi Alex,\n\n${message.subject}. Here are the details we talked about, and the plan is at https://example.test/plan.\n\nThanks,\n${message.from.name}`,
+    html: message.uid % 2 === 0 ? `<div style="font-family:Georgia,serif;color:#333"><p>Hi Alex,</p><p><b>${message.subject}.</b> Here are the details we talked about.</p>`
+      + `<table cellpadding="6" style="border-collapse:collapse;border:1px solid #ddd"><tr><td>When</td><td>Thursday, 2 pm</td></tr><tr><td>Where</td><td>Studio B</td></tr></table>`
+      + `<p>The full plan is <a href="https://example.test/plan" target="_blank" rel="noopener noreferrer">on the shared page</a>.</p><p>Thanks,<br>${message.from.name}</p></div>` : null });
+  // A mailbox change, as services/mailbox.apply makes it: flags in place, moves to the account's folder.
+  const mailApply = ({ action, refs = [], folder }) => {
+    const flags = { read: ["seen", true], unread: ["seen", false], star: ["flagged", true], unstar: ["flagged", false] }[action];
+    const failed = [];
+    const targets = {};
+    const undo = {};
+    for (const ref of refs) {
+      const message = mailFind(ref);
+      if (!message) { failed.push({ ref, detail: "Email not found" }); continue; }
+      if (flags) { message[flags[0]] = flags[1]; continue; }
+      const role = { archive: "archive", trash: "trash" }[action];
+      const target = role ? (mailLayout[message.account_id].find((f) => f[3] === role) || [])[0] : folder;
+      if (!target) { failed.push({ ref, detail: "This account has no Archive folder." }); continue; }
+      if (target === message.folder) { failed.push({ ref, detail: `Already in ${target}` }); continue; }
+      const source = message.folder;
+      const from = mailMessages(source, message.account_id);
+      from.splice(from.indexOf(message), 1);
+      const to = mailMessages(target, message.account_id);
+      const uid = Math.max(0, ...to.map((m) => m.uid)) + 1;
+      to.unshift(Object.assign(message, { folder: target, uid, ref: mailRef(target, uid, message.account_id) }));
+      targets[message.account_id] = target;
+      // As a UIDPLUS server reports it: the new place, so a move can be undone.
+      (undo[`${message.account_id}\n${source}`] ||= { action: "move", refs: [], folder: source, account_id: message.account_id }).refs.push(message.ref);
+    }
+    return { done: refs.length - failed.length, failed, targets, undo: Object.values(undo) };
+  };
+  // Drafts in the Email workspace's composer: kept in memory for the visit.
+  // One draft Kairos prepared, waiting for review (M5).
+  const mailDrafts = state.mailDrafts ||= state.emailWorkspace ? [{ id: "dkairos1", from: "alex@example.test", mode: "reply",
+    source_ref: mailRef("INBOX", 24), to: "Sam Rivera <sam@example.test>", cc: "", bcc: "", subject: "Re: Project check-in this afternoon",
+    body: "Hi Sam,\n\n3 pm works for me. I'll bring the latest plan.\n\nThanks,\nAlex\n\nOn the earlier message, Sam Rivera wrote:\n> Project check-in this afternoon.",
+    in_reply_to: "<m24.mail1@example.test>", references: "", attachments: [], forwarded: [],
+    created_at: now - 600, updated_at: now - 600, origin: { kind: "agent", label: "Kairos" } }] : [];
+  const mailMutate = (route, method, body) => {
+    const [, , , , id, sub, fileId] = route.split("/");
+    const draft = mailDrafts.find(d => d.id === id);
+    const touch = d => Object.assign(d, { updated_at: Date.now() / 1000 });
+    if (route === "/api/email/drafts" && method === "POST") {
+      const source = body.ref ? mailFind(body.ref) : null;
+      const reply = source && body.mode !== "forward";
+      const fresh = { id: `d${Date.now().toString(16)}${mailDrafts.length}`, from: "alex@example.test", mode: body.mode || "new", source_ref: body.ref || null,
+        to: reply ? `${source.from.name} <${source.from.address}>` : "", cc: "", bcc: "",
+        subject: source ? `${body.mode === "forward" ? "Fwd" : "Re"}: ${source.subject}` : "",
+        body: source ? `\n\nOn ${source.date_header}, ${source.from.name} wrote:\n> ${source.subject}.` : "",
+        in_reply_to: reply ? source.message_id : "", references: "", attachments: [],
+        forwarded: body.mode === "forward" && source?.has_attachments ? [{ part: 3, filename: "Garden plan.pdf", content_type: "application/pdf", size: 482113 }] : [],
+        created_at: Date.now() / 1000, updated_at: Date.now() / 1000 };
+      mailDrafts.unshift(fresh);
+      return fresh;
+    }
+    if (!draft) return { _status: 404, detail: "Draft not found" };
+    if (!sub && method === "PUT") {
+      const { from_account, ...rest } = body;
+      return touch(Object.assign(draft, rest, from_account ? { from: from_account } : {},
+        Array.isArray(body.forwarded) ? { forwarded: draft.forwarded.filter(f => body.forwarded.includes(f.part)) } : {}));
+    }
+    if (!sub && method === "DELETE") { mailDrafts.splice(mailDrafts.indexOf(draft), 1); return { ok: true }; }
+    if (sub === "send" && method === "POST") {
+      if (!draft.to.trim() && !draft.cc.trim() && !draft.bcc.trim()) return { _status: 400, detail: "Enter at least one recipient" };
+      mailDrafts.splice(mailDrafts.indexOf(draft), 1);
+      return { ok: true, from: draft.from, message_id: "<demo@example.test>", sent_copy: true };
+    }
+    if (sub === "attachments" && method === "POST") {
+      draft.attachments.push({ id: `f${draft.attachments.length + 1}`, filename: "Attached file", content_type: "application/octet-stream", size: 2048 });
+      return touch(draft);
+    }
+    if (sub === "attachments" && method === "DELETE") { draft.attachments = draft.attachments.filter(f => f.id !== fileId); return touch(draft); }
+    return undefined;
+  };
   const projects = [{ id: "p1", name: "Workspace design", document_ids: ["d1", "d2"], instructions: "Keep it clear." }];
   const forgeProjects = [
     { id: 'fp1', name: 'Kairos garden', path: 'C:\\Users\\Alex\\Documents\\Kairos Projects\\garden', added_at: now - 90000, last_opened_at: now - 600 },
@@ -270,6 +388,8 @@
     return { name: 'example-com-click', description, body, steps, labels, content: `---\ndescription: ${description}\n---\n\n${body}` };
   }
   function mutate(route, method, body = {}, query = {}) {
+    if (state.emailWorkspace && route === "/api/email/messages/action" && method === "POST") return mailApply(body);
+    if (state.emailWorkspace && route.startsWith("/api/email/drafts")) { const answer = mailMutate(route, method, body); if (answer !== undefined) return answer; }
     if (route.startsWith("/api/vault/") || route.startsWith("/api/file-checkpoints/vault-")) { const answer = vaultMutate(route, method, body); if (answer !== undefined) return answer; }
     const organization = route.match(/^\/api\/agents\/conversations\/(agent|team)\/([^/]+)$/);
     if (organization && method === 'POST') {
@@ -1458,8 +1578,36 @@
       if (skill) return { ...skill, body: skill.body || `## When to Use\n${skill.description}\n\n## Procedure\nReview the inputs, follow the skill and report the result.` };
     }
     if (route.startsWith("/api/vault/") || route.startsWith("/api/file-checkpoints/vault-")) { const answer = vaultRoute(route, url); if (answer !== undefined) return answer; }
-    if (route === "/api/email/triage") return { generated_at: now, scanned: 12, items: state.empty ? [] : [{ subject: "Project check-in this afternoon", from: "team@example.test", reason: "An upcoming meeting needs your review." }] };
-    if (route === "/api/email/accounts") return [];
+    if (route === "/api/email/triage") return { generated_at: now, scanned: 12, items: state.empty ? [] : [{ subject: "Project check-in this afternoon", from: "team@example.test", reason: "An upcoming meeting needs your review.",
+      ...(state.emailWorkspace ? { ref: mailRef("INBOX", 24) } : {}) }] };
+    if (route === "/api/email/accounts") return state.emailWorkspace && !state.empty ? mailAccounts : [];
+    if (route === "/api/email/workspace/accounts") return { accounts: state.emailWorkspace && !state.empty
+      ? mailAccounts.map((a) => ({ id: a.id, email: a.email, provider: "imap", ready: true })) : [] };
+    const mailRoute = state.emailWorkspace && route.match(/^\/api\/email\/accounts\/(mail[12])\/(folders|mailbox)$/);
+    if (mailRoute && mailRoute[2] === "folders") return { folders: mailFolders(mailRoute[1]) };
+    if (state.emailWorkspace && route === "/api/email/unified") {
+      const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+      const size = Math.min(100, Number(url.searchParams.get("page_size")) || 50);
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      const all = mailAccounts.flatMap((a) => mailMessages("INBOX", a.id)).sort((a, b) => b.ts - a.ts)
+        .filter(m => !q || q.split(/\s+/).every(w => `${m.subject} ${m.from.name} ${m.from.address}`.toLowerCase().includes(w)));
+      return { folder: "INBOX", page, page_size: size, total: all.length, query: q, messages: all.slice((page - 1) * size, page * size), errors: [] };
+    }
+    if (mailRoute) {
+      const folder = url.searchParams.get("folder") || "INBOX";
+      const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+      const size = Math.min(100, Number(url.searchParams.get("page_size")) || 50);
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      const hits = mailMessages(folder, mailRoute[1]).filter(m => !q || q.split(/\s+/).every(w => `${m.subject} ${m.from.name} ${m.from.address}`.toLowerCase().includes(w)));
+      return { folder, page, page_size: size, total: hits.length, query: q, messages: hits.slice((page - 1) * size, page * size) };
+    }
+    if (state.emailWorkspace && route === "/api/email/compose/accounts") return { accounts: [{ email: "alex@example.test", via: "Email tab", can_send: true, note: "" }] };
+    if (state.emailWorkspace && route === "/api/email/drafts") return { drafts: mailDrafts };
+    if (state.emailWorkspace && route.startsWith("/api/email/drafts/")) return mailDrafts.find(d => d.id === route.split("/")[4]) || { _status: 404, detail: "Draft not found" };
+    if (state.emailWorkspace && route === "/api/email/message") {
+      const message = mailFind(url.searchParams.get("ref"));
+      return message ? mailBody(message) : { _status: 404, detail: "Email not found" };
+    }
     if (route === "/api/email/sending-accounts") return { google_configured: true, accounts: [
       { email: "demo@example.com", via: "Google", id: "acct_demo", can_send: true, note: "" },
       { email: "coach.demo@example.com", via: "Google", id: "acct_coach", can_send: false, note: "reconnect it in Library to allow sending" },

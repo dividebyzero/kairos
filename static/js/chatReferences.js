@@ -6,7 +6,7 @@ import { agentAvatar } from './agentHandoff.js';
 import { bindReviewComposer, reviewsChanged, reviewKey, openReview } from './artifactReview.js';
 
 const MAX_REFERENCES = 5;
-const KINDS = { file: 'File', note: 'Vault note', chat: 'Chat', agent: 'Agent', skill: 'Skill', tool: 'Tool', automation: 'Automation', document: 'Document', artifact_comment: 'Comment', design_comment: 'Design' };
+const KINDS = { email: 'Email', file: 'File', note: 'Vault note', chat: 'Chat', agent: 'Agent', skill: 'Skill', tool: 'Tool', automation: 'Automation', document: 'Document', artifact_comment: 'Comment', design_comment: 'Design' };
 // Selected or pinned design elements (designSelection.js) count with artifact comments, not references.
 const isComment = kind => kind === 'artifact_comment' || kind === 'design_comment';
 const designKey = item => JSON.stringify([item.design_id, item.board, item.element_ids, item.comment || '', item.point || null]);

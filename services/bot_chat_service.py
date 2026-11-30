@@ -164,7 +164,7 @@ async def _context(owner: str, sid: str, references: list) -> str:
     from core import chat_references
     if not references:
         return await asyncio.to_thread(chat_references.resolve, sid, [], True, owner)
-    return await asyncio.to_thread(chat_references.resolve, sid, references, True, owner)
+    return await chat_references.aresolve(sid, references, True, owner)
 
 
 # -- sending ---------------------------------------------------------------------
