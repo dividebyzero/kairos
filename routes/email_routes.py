@@ -191,6 +191,31 @@ async def download_attachment(ref: str = Query(..., min_length=1, max_length=200
         "Cache-Control": "private, no-store"})
 
 
+# -- Managing mail: flags, moves and the unified inbox (services/mailbox.apply) ------------------------
+
+class MessageAction(BaseModel):
+    action: str = Field(..., max_length=20)
+    refs: list[str] = Field(..., min_length=1, max_length=mailbox.MAX_BATCH)
+    folder: Optional[str] = Field(None, max_length=1000)
+
+
+@router.post("/messages/action")
+async def message_action(body: MessageAction, user: str = Depends(require_user)) -> dict:
+    """The person's own change, applied directly; every message must be in one of the caller's accounts."""
+    for ref in body.refs:
+        if len(ref) > 2000:
+            raise HTTPException(status_code=400, detail="Invalid message reference")
+        _owned_ref(ref, user)
+    return await _mail(mailbox.apply, body.refs, body.action, body.folder)
+
+
+@router.get("/unified")
+async def unified_inbox(page: int = Query(1, ge=1, le=100), page_size: int = Query(mailbox.PAGE_SIZE, ge=1, le=100),
+                        q: str = Query("", max_length=mailbox.QUERY_MAX_CHARS), user: str = Depends(require_user)) -> dict:
+    accounts = [a["id"] for a in email_service.list_accounts() if _can_see(a, user)]
+    return await _mail(mailbox.unified_inbox, accounts, page, page_size, q)
+
+
 # -- Composing: sending accounts, drafts and Send (services/email_drafts.py, core/email_send.py) ----------
 
 def _compose_accounts(user: str) -> list[dict]:
@@ -318,5 +343,12 @@ async def send_draft(draft_id: str, user: str = Depends(require_user)) -> dict:
         raise HTTPException(status_code=status if isinstance(status, int) and 400 <= status < 500 else 502,
                             detail=f"Not sent: {str(e)[:300]}")
     email_drafts.delete(user, draft_id)
+    if draft["mode"] in ("reply", "reply_all") and draft["source_ref"]:
+        # Mark the original answered, as mail clients do; the reply is already sent, so this never fails it.
+        try:
+            _owned_ref(draft["source_ref"], user)
+            await asyncio.to_thread(mailbox.apply, [draft["source_ref"]], "answered")
+        except Exception:
+            pass
     return {"ok": True, "from": result.get("from"), "message_id": result.get("message_id"),
             "sent_copy": result.get("sent_copy")}
