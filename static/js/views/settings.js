@@ -934,10 +934,27 @@ async function renderAddedModelsPanel(body, _status, page) {
     description: "Any chat or task can hand up to 3 research jobs to helpers that work in parallel and report back. They run on this model, can only read (notes, past chats, documents, the web) and stop after 10 minutes or 40,000 tokens each. Claude and Codex chats can use them too; their own built-in subagents are separate.",
     control: helperSelect,
   })]);
+  const defaultSelect = customSelect({}, [
+    el("option", { value: "", text: "None: choose a model in each chat" }),
+    ...endpoints.map((e) => el("option", { value: e.id, text: e.name })),
+  ]);
+  defaultSelect.value = settings.default_model_endpoint_id || "";
+  defaultSelect.addEventListener("change", async () => {
+    try {
+      await api("/api/settings/default-model", { method: "POST", body: JSON.stringify({ endpoint_id: defaultSelect.value || null }) });
+      document.dispatchEvent(new Event("kairos:models-changed"));
+      toast("Default model updated", "success");
+    } catch (problem) { toast(problem.message, "error"); }
+  });
+  const newChats = group({ title: "New chats", cls: "default-model-settings" }, [row({
+    title: "Default model",
+    description: "Every new chat starts on this model, including chats started from Email, Library or Quick Entry. You can still switch models in any chat.",
+    control: defaultSelect,
+  })]);
   body.replaceChildren(...kinds.map(([kind, title]) => {
     const list = endpoints.filter((e) => e.kind === kind);
     return group({ title }, list.length ? list.map(endpointRow) : [empty("None added")]);
-  }), longChats, helpers);
+  }), newChats, longChats, helpers);
   if (!endpoints.length) body.prepend(note(["Nothing added yet. ", el("button", { type: "button", class: "btn quiet", text: "Add a model", onclick: () => selectSection("add-models") })]));
 }
 

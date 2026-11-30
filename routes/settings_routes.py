@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from core import discord_bots_store, permissions, tool_registry, settings as settings_store
+from core import discord_bots_store, model_endpoints, permissions, tool_registry, settings as settings_store
 from core.channels import discord_channel
 from core.middleware import require_admin
 from core.session_manager import session_manager
@@ -74,6 +74,7 @@ async def get_settings(user: str = Depends(require_admin)) -> dict:
         "computer_steps_days": raw.get("computer_steps_days", 7),
         "helper_endpoint_id": raw["helper_endpoint_id"],
         "helper_endpoint": _helper_summary(),
+        "default_model_endpoint_id": model_endpoints.default_endpoint_id(),
     }
 
 
@@ -142,6 +143,20 @@ async def set_helpers(body: SetHelpersRequest, user: str = Depends(require_admin
             raise HTTPException(status_code=400, detail="helpers run on a local or API model")
     settings_store.update_settings(helper_endpoint_id=choice)
     return {"ok": True, "helper_endpoint_id": choice, "helper_endpoint": _helper_summary()}
+
+
+class SetDefaultModelRequest(BaseModel):
+    endpoint_id: Optional[str] = None  # None: no default, each new chat asks for a model
+
+
+@router.post("/default-model")
+async def set_default_model(body: SetDefaultModelRequest, user: str = Depends(require_admin)) -> dict:
+    """Settings > Added Models: the connection every new chat starts on."""
+    choice = body.endpoint_id or None
+    if choice and model_endpoints.get_endpoint(choice) is None:
+        raise HTTPException(status_code=400, detail="model endpoint not found")
+    settings_store.update_settings(default_model_endpoint_id=choice)
+    return {"ok": True, "default_model_endpoint_id": choice}
 
 
 @router.post("/onboarding-complete")

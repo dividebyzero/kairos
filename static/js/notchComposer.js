@@ -85,7 +85,8 @@ export function createComposer({ bridge, post, render, isAdmin, onSent, reducedM
     if (open === value) return;
     open = value;
     bridge.setFocus?.(open);  // the keyboard only while the composer is open
-    if (open) loadModels().then(render);
+    // Each new draft starts on the default connection, like a new chat in the app.
+    if (open) loadModels().then(list => { if (!draft.modelSet && !draft.model) draft.model = Math.max(0, list.findIndex(m => m.default)); render(); });
     else if (listening) { listening.cancel(); listening = null; }
     render();
   }

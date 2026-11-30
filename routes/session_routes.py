@@ -120,7 +120,11 @@ async def create_session(body: CreateSessionRequest, user: str = Depends(require
         import re
         if not os.path.isabs(launch_dir) or re.search(r"[\x00-\x1f]", launch_dir):
             raise HTTPException(400, "launch_dir must be an absolute folder path")
-    return session_manager.create_session(body.title, owner_user=user, launch_dir=launch_dir)
+    session = session_manager.create_session(body.title, owner_user=user, launch_dir=launch_dir)
+    default = model_endpoints.default_endpoint_id()
+    if default:
+        session = session_manager.set_model_endpoint(session["id"], default)
+    return session
 
 
 @router.get("/{session_id}")

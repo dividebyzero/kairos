@@ -16,6 +16,7 @@ async function refreshModels() {
     modelSelect.replaceChildren(new Option("Choose model", ""));
     for (const model of models) modelSelect.add(new Option(model.label, model.id));
     if (models.some(model => model.id === preferred)) modelSelect.value = preferred;
+    else if (models.some(model => model.isDefault)) modelSelect.value = models.find(model => model.isDefault).id;
     else if (models.length === 1) modelSelect.value = models[0].id;
   } catch { status.textContent = "Open Kairos to choose a model."; }
 }

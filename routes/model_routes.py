@@ -45,8 +45,9 @@ async def list_endpoints(user: str = Depends(require_admin)) -> list[dict]:
 @router.get("/choices")
 async def model_choices(user: str = Depends(require_user)) -> list[dict]:
     """Model-picker metadata, without connection URLs or credential state."""
+    default = model_endpoints.default_endpoint_id()
     return [{key: endpoint[key] for key in ("id", "name", "model", "kind", "supports_images")}
-            | {"mark": model_marks.mark_for(endpoint)}
+            | {"mark": model_marks.mark_for(endpoint), "default": endpoint["id"] == default}
             for endpoint in model_endpoints.list_endpoints()]
 
 

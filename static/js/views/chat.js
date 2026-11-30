@@ -33,7 +33,7 @@ import { fitMenu } from '../menuFit.js';
 import { mountRedesignChat } from '../redesignChat.js';
 import { mountMobileComposer } from '../mobileComposer.js';
 import { mountMobileModelSheet, appendEndpointCatalogs } from '../mobileModelSheet.js';
-import { mountMobileChat, clearMobileDraft, isPhoneShell } from '../mobileShell.js';
+import { mountMobileChat, clearMobileDraft } from '../mobileShell.js';
 import { createMascot } from '../mascot.js';
 import { openChatHistory, closeChatHistory } from '../chatHistoryPopout.js';
 
@@ -2187,6 +2187,8 @@ async function refreshModelPicker(currentEndpointId, modelOverride = null, model
   const sessionId = activeSessionId;
   const endpoints = await apiRecent("/api/models/choices").catch(() => []);
   if (generation !== modelPickerGeneration || sessionId !== activeSessionId || !menu.isConnected) return;
+  // A chat not created yet will start on the default connection (POST /api/sessions).
+  if (!sessionId && !currentEndpointId) currentEndpointId = endpoints.find(e => e.default)?.id || null;
   // Focus is restored after a rebuild, so choosing a connection with the
   // keyboard lands on its versions rather than dropping focus to the page.
   const hadFocus = menu.contains(document.activeElement);
@@ -2777,7 +2779,7 @@ export function startRename(item, session, sessionsList, messages, refresh = () 
 
 async function createSession({ preserveAttachments = false } = {}) {
   const draftFiles = preserveAttachments ? stagedAttachments : [];
-  const draftReferences = preserveAttachments && isPhoneShell() ? chatReferences?.getSelected() || [] : [];
+  const draftReferences = preserveAttachments ? chatReferences?.getSelected() || [] : [];
   const session = await api("/api/sessions", { method: "POST", body: JSON.stringify({}) });
   activeSessionId = session.id;
   setArtifactContext(session.id);
