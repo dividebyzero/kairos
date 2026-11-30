@@ -212,3 +212,30 @@ a.email-attachment:focus-visible { outline: 2px solid var(--rd-focus); outline-o
   .email-selectbar .btn, .email-move-select { min-height: 44px; }
   .email-selectbar { position: sticky; top: 0; z-index: 2; }
 }
+
+/* -- Gmail and Undo (M4) ------------------------------------------------------------------------------ */
+.email-allow { margin-top: 6px; }
+.email-rail-note p { margin: 0; font-size: 12.5px; line-height: 1.45; }
+.email-undo {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 10px 8px; padding: 6px 6px 6px 14px;
+  border-radius: 12px; background: var(--rd-primary-bg); color: var(--rd-primary-fg); font-size: 13.5px;
+}
+.email-undo[hidden] { display: none; }
+.email-undo .email-undo-button { min-height: 32px; color: var(--rd-primary-fg); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.email-undo .email-undo-button:focus-visible { outline: 2px solid var(--rd-primary-fg); outline-offset: 1px; }
+.email-thread { margin: 0 0 14px; padding: 10px 0 0; border-top: 1px solid var(--rd-line); }
+.email-thread-title { margin: 0 0 6px; font: 500 13px var(--rd-font-ui); color: var(--rd-ink-dim); }
+.email-thread-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.email-thread-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "from date" "snippet snippet"; gap: 2px 8px;
+  width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: transparent; color: var(--rd-ink); font: inherit; text-align: left; cursor: pointer;
+}
+.email-thread-item:hover:not(:disabled) { background: var(--rd-ground); }
+.email-thread-item[aria-current="true"] { background: color-mix(in srgb, var(--point) 12%, transparent); cursor: default; }
+.email-thread-item:focus-visible { outline: 2px solid var(--rd-focus); outline-offset: -2px; }
+.email-thread-from { grid-area: from; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 500; }
+.email-thread-item > time { grid-area: date; font-size: 12px; }
+.email-thread-snippet { grid-area: snippet; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--rd-ink-dim); }
+@media (max-width: 768px) {
+  .email-undo .email-undo-button, .email-thread-item { min-height: 44px; }
+}

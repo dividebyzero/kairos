@@ -76,6 +76,7 @@
     const flags = { read: ["seen", true], unread: ["seen", false], star: ["flagged", true], unstar: ["flagged", false] }[action];
     const failed = [];
     const targets = {};
+    const undo = {};
     for (const ref of refs) {
       const message = mailFind(ref);
       if (!message) { failed.push({ ref, detail: "Email not found" }); continue; }
@@ -84,14 +85,17 @@
       const target = role ? (mailLayout[message.account_id].find((f) => f[3] === role) || [])[0] : folder;
       if (!target) { failed.push({ ref, detail: "This account has no Archive folder." }); continue; }
       if (target === message.folder) { failed.push({ ref, detail: `Already in ${target}` }); continue; }
-      const from = mailMessages(message.folder, message.account_id);
+      const source = message.folder;
+      const from = mailMessages(source, message.account_id);
       from.splice(from.indexOf(message), 1);
       const to = mailMessages(target, message.account_id);
       const uid = Math.max(0, ...to.map((m) => m.uid)) + 1;
       to.unshift(Object.assign(message, { folder: target, uid, ref: mailRef(target, uid, message.account_id) }));
       targets[message.account_id] = target;
+      // As a UIDPLUS server reports it: the new place, so a move can be undone.
+      (undo[`${message.account_id}\n${source}`] ||= { action: "move", refs: [], folder: source, account_id: message.account_id }).refs.push(message.ref);
     }
-    return { done: refs.length - failed.length, failed, targets };
+    return { done: refs.length - failed.length, failed, targets, undo: Object.values(undo) };
   };
   // Drafts in the Email workspace's composer: kept in memory for the visit.
   const mailDrafts = state.mailDrafts ||= [];
@@ -1572,6 +1576,8 @@
     if (route === "/api/email/triage") return { generated_at: now, scanned: 12, items: state.empty ? [] : [{ subject: "Project check-in this afternoon", from: "team@example.test", reason: "An upcoming meeting needs your review.",
       ...(state.emailWorkspace ? { ref: mailRef("INBOX", 24) } : {}) }] };
     if (route === "/api/email/accounts") return state.emailWorkspace && !state.empty ? mailAccounts : [];
+    if (route === "/api/email/workspace/accounts") return { accounts: state.emailWorkspace && !state.empty
+      ? mailAccounts.map((a) => ({ id: a.id, email: a.email, provider: "imap", ready: true })) : [] };
     const mailRoute = state.emailWorkspace && route.match(/^\/api\/email\/accounts\/(mail[12])\/(folders|mailbox)$/);
     if (mailRoute && mailRoute[2] === "folders") return { folders: mailFolders(mailRoute[1]) };
     if (state.emailWorkspace && route === "/api/email/unified") {

@@ -104,9 +104,10 @@ class MailboxTests(Base):
             mailbox.read_message(ref)
 
     def test_references_are_validated_and_folder_names_quoted(self):
-        for bad in ("", "imap:a:b:c:d", "imap:acct:Zm9v:7:0", "gmail:x:y", "imap:a/b:Zm9v:7:1", "imap:a:" + "A" * 1401 + ":7:1"):
+        for bad in ("", "imap:a:b:c:d", "imap:acct:Zm9v:7:0", "gmail:x:y/z", "gmail:x:", "imap:a/b:Zm9v:7:1", "imap:a:" + "A" * 1401 + ":7:1"):
             with self.assertRaises(ValueError, msg=bad):
                 mailbox.parse_ref(bad)
+        self.assertEqual(str(mailbox.parse_ref("gmail:acct_x-1:18c2f0a9")), "gmail:acct_x-1:18c2f0a9")
         ref = str(mailbox.MessageRef("imap", self.account["id"], 'Odd "Name"', "7", 5))
         self.assertEqual(mailbox.parse_ref(ref).folder, 'Odd "Name"')
         mailbox.list_messages(self.account["id"], 'Odd "Name"')

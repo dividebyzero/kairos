@@ -83,10 +83,10 @@ export async function render(container, _tabId, options = {}) {
     toast("Account added", "success");
   });
 
-  const connected = await refresh(list, emailInput, workspace);
+  await Promise.all([refresh(list, emailInput, workspace, false), workspace.refreshAccounts()]);
   // With mail connected the tab opens on the first inbox, or on a message it was sent to.
   if (options.ref) open(options.ref);
-  else if (connected.length) workspace.openFolder(connected[0].id, "INBOX", "Inbox");
+  else workspace.openFirstInbox();
   return () => workspace.dispose();
 }
 
@@ -251,9 +251,9 @@ async function refreshSending(host, form) {
   ]));
 }
 
-async function refresh(list, focusTarget, workspace) {
+async function refresh(list, focusTarget, workspace, again = true) {
   const accounts = await api("/api/email/accounts");
-  workspace.setAccounts(accounts);
+  if (again) workspace.refreshAccounts();
   list.innerHTML = "";
   if (accounts.length === 0) {
     list.appendChild(emptyState({

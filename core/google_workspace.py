@@ -49,6 +49,9 @@ HOSTS = {
     "gmail": "https://gmail.googleapis.com/gmail/v1",
 }
 GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+# Reading and organizing mail (no permanent delete). A restricted scope, so it is asked for only when the
+# person allows the Email workspace to read that account, never with every sign-in.
+GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
 SCOPES = (
     "openid", "email",
@@ -194,6 +197,7 @@ def _public(item: dict, chosen: str | None) -> dict:
     return {"id": item["id"], "email": item.get("email"), "default": item["id"] == chosen,
             "error": item.get("error"),
             "can_send_email": GMAIL_SEND_SCOPE in (item.get("granted_scopes") or []),
+            "can_read_mail": GMAIL_MODIFY_SCOPE in (item.get("granted_scopes") or []),
             "calendar_connected": CALENDAR_SCOPE in (item.get("granted_scopes") or [])}
 
 
@@ -275,7 +279,7 @@ def disconnect(account_id: str | None = None, user: str | None = None) -> dict:
 
 
 def start_sign_in(redirect_uri: str, owner: str | None = None, add: bool = False,
-                  account_id: str | None = None) -> str:
+                  account_id: str | None = None, mail: bool = False) -> str:
     """With `add` the default account stays; otherwise the account signed in
     to becomes the default (the one-account behaviour, and Calendar's
     reconnect). `account_id` reconnects that account, which must be one this
@@ -298,8 +302,10 @@ def start_sign_in(redirect_uri: str, owner: str | None = None, add: bool = False
         if pending["expires"] < time.time():
             _pending.pop(stale, None)
     # select_account: the chooser lets a second Google account be added.
+    # include_granted_scopes keeps what the account already allowed, so adding mail never drops Calendar.
     params = {"client_id": client_id, "redirect_uri": redirect_uri, "response_type": "code",
-              "scope": " ".join(SCOPES), "access_type": "offline", "prompt": "select_account consent",
+              "scope": " ".join(SCOPES + ((GMAIL_MODIFY_SCOPE,) if mail else ())), "access_type": "offline",
+              "prompt": "select_account consent", "include_granted_scopes": "true",
               "state": state, "code_challenge": challenge, "code_challenge_method": "S256"}
     return AUTH_URL + "?" + urlencode(params)
 
