@@ -1,14 +1,17 @@
 """Email account CRUD + connection test + inbox list + send — the Email tab."""
 import asyncio
 import imaplib
+from typing import Optional
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
-from core import builtin_tasks, email_triage
+from core import builtin_tasks, email_send, email_triage
 from core.auth import auth_manager
 from core.middleware import require_admin, require_user
-from services import mailbox
+from services import email_drafts, mailbox
 from services.email_service import email_service
 
 router = APIRouter(prefix="/api/email", tags=["email"])
@@ -158,13 +161,162 @@ async def browse_folder(folder: str = Query("INBOX", min_length=1, max_length=10
     return await _mail(mailbox.list_messages, account_id, folder, page=page, page_size=page_size, query=q)
 
 
-@router.get("/message")
-async def read_message(ref: str = Query(..., min_length=1, max_length=2000), user: str = Depends(require_user)) -> dict:
-    """One message for the reader. The reference names its account, which must be the caller's."""
+def _owned_ref(ref: str, user: str) -> dict:
+    """The account a message reference names, when it is the caller's; checked before any mail server is asked."""
     try:
         account = email_service.get_account(mailbox.account_of(ref))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if account is None or not _can_see(account, user):
         raise HTTPException(status_code=404, detail="Email not found")
+    return account
+
+
+@router.get("/message")
+async def read_message(ref: str = Query(..., min_length=1, max_length=2000), user: str = Depends(require_user)) -> dict:
+    """One message for the reader. The reference names its account, which must be the caller's."""
+    _owned_ref(ref, user)
     return await _mail(mailbox.read_message, ref)
+
+
+@router.get("/attachment")
+async def download_attachment(ref: str = Query(..., min_length=1, max_length=2000), part: int = Query(..., ge=0, le=10_000),
+                              user: str = Depends(require_user)) -> Response:
+    """Always a download, never rendered: an HTML or SVG attachment must not run as Kairos."""
+    _owned_ref(ref, user)
+    item = (await _mail(mailbox.read_attachments, ref, [part]))[0]
+    fallback = "".join(c if c.isascii() and c.isprintable() and c not in '"\\' else "_" for c in item["filename"])
+    return Response(item["data"], media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(item['filename'])}",
+        "Cache-Control": "private, no-store"})
+
+
+# -- Composing: sending accounts, drafts and Send (services/email_drafts.py, core/email_send.py) ----------
+
+def _compose_accounts(user: str) -> list[dict]:
+    """Who the composer may send as: the caller's own Email tab accounts, and Google accounts for admins only."""
+    admin = auth_manager.is_admin(user)
+    rows = []
+    for row in email_send.accounts(user):
+        if row["via"] == "Google":
+            if admin:
+                rows.append(row)
+            continue
+        account = email_service.get_account(row["id"])
+        if account is not None and _can_see(account, user):
+            rows.append(row)
+    return rows
+
+
+def _draft_call(call, *args):
+    try:
+        return call(*args)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e.args[0]) if e.args else "Draft not found")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class NewDraftRequest(BaseModel):
+    mode: str = Field("new", max_length=20)
+    ref: Optional[str] = Field(None, max_length=2000)
+    from_account: Optional[str] = Field(None, max_length=320)
+
+
+class DraftUpdate(BaseModel):
+    from_account: Optional[str] = Field(None, max_length=320)
+    to: Optional[str] = Field(None, max_length=8000)
+    cc: Optional[str] = Field(None, max_length=8000)
+    bcc: Optional[str] = Field(None, max_length=8000)
+    subject: Optional[str] = Field(None, max_length=300)
+    body: Optional[str] = Field(None, max_length=email_send.PERSON_MAX_BODY)
+    forwarded: Optional[list[int]] = Field(None, max_length=200)
+
+
+@router.get("/compose/accounts")
+async def compose_accounts(user: str = Depends(require_user)) -> dict:
+    return {"accounts": [{k: row[k] for k in ("email", "via", "can_send", "note")} for row in _compose_accounts(user)]}
+
+
+@router.get("/drafts")
+async def list_drafts(user: str = Depends(require_user)) -> dict:
+    return {"drafts": email_drafts.list_drafts(user)}
+
+
+@router.post("/drafts")
+async def create_draft(body: NewDraftRequest, user: str = Depends(require_user)) -> dict:
+    """A new message, or a reply, reply-all or forward built from the referenced message."""
+    choices = _compose_accounts(user)
+    source = account = None
+    if body.ref:
+        account = _owned_ref(body.ref, user)
+        source = await _mail(mailbox.read_message, body.ref)
+    sendable = [row["email"] for row in choices if row["can_send"]]
+    if body.from_account and body.from_account.lower() in {e.lower() for e in sendable}:
+        sender = body.from_account
+    elif account and account["email"] in sendable:
+        sender = account["email"]
+    else:
+        sender = sendable[0] if sendable else ""
+    own = frozenset([row["email"] for row in choices] + ([account["email"]] if account else []))
+    return _draft_call(email_drafts.create, user, sender, body.mode, source, own)
+
+
+@router.get("/drafts/{draft_id}")
+async def get_draft(draft_id: str, user: str = Depends(require_user)) -> dict:
+    return _draft_call(email_drafts.get, user, draft_id)
+
+
+@router.put("/drafts/{draft_id}")
+async def save_draft(draft_id: str, body: DraftUpdate, user: str = Depends(require_user)) -> dict:
+    fields = body.model_dump(exclude_none=True)
+    if "from_account" in fields:
+        fields["from"] = fields.pop("from_account")
+    return _draft_call(email_drafts.update, user, draft_id, fields)
+
+
+@router.delete("/drafts/{draft_id}")
+async def discard_draft(draft_id: str, user: str = Depends(require_user)) -> dict:
+    _draft_call(email_drafts.delete, user, draft_id)
+    return {"ok": True}
+
+
+@router.post("/drafts/{draft_id}/attachments")
+async def attach_file(draft_id: str, file: UploadFile, user: str = Depends(require_user)) -> dict:
+    data = await file.read(email_send.MAX_ATTACHMENT_BYTES + 1)
+    if len(data) > email_send.MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=413, detail="Attachments can total at most 25 MB")
+    return _draft_call(email_drafts.add_file, user, draft_id, file.filename or "attachment", file.content_type or "", data)
+
+
+@router.delete("/drafts/{draft_id}/attachments/{file_id}")
+async def remove_file(draft_id: str, file_id: str, user: str = Depends(require_user)) -> dict:
+    return _draft_call(email_drafts.remove_file, user, draft_id, file_id)
+
+
+@router.post("/drafts/{draft_id}/send")
+async def send_draft(draft_id: str, user: str = Depends(require_user)) -> dict:
+    """The person's Send button is the authorization, as in any mail client; the draft is deleted once sent."""
+    draft = _draft_call(email_drafts.get, user, draft_id)
+    uploads = _draft_call(email_drafts.file_data, user, draft_id)
+    message = _draft_call(lambda: email_send.validate(
+        {"from_account": draft["from"], "to": draft["to"], "cc": draft["cc"], "bcc": draft["bcc"],
+         "subject": draft["subject"], "body": draft["body"], "in_reply_to": draft["in_reply_to"] or None,
+         "references": draft["references"]},
+        user, person=True, choices=_compose_accounts(user), has_attachments=bool(uploads or draft["forwarded"])))
+    forwarded = []
+    if draft["forwarded"]:
+        _owned_ref(draft["source_ref"], user)
+        forwarded = await _mail(mailbox.read_attachments, draft["source_ref"], [f["part"] for f in draft["forwarded"]])
+    try:
+        with email_drafts.sending(user, draft_id):
+            result = await email_send.send(message, user, attachments=uploads + forwarded)
+    except (KeyError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=str(e.args[0]) if e.args else "Not sent")
+    except Exception as e:
+        status = getattr(e, "status", None)
+        raise HTTPException(status_code=status if isinstance(status, int) and 400 <= status < 500 else 502,
+                            detail=f"Not sent: {str(e)[:300]}")
+    email_drafts.delete(user, draft_id)
+    return {"ok": True, "from": result.get("from"), "message_id": result.get("message_id"),
+            "sent_copy": result.get("sent_copy")}

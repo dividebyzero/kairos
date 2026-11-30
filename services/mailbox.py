@@ -27,6 +27,7 @@ PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
 STATUS_FOLDER_LIMIT = 80
 READ_MAX_BYTES = 15 * 1024 * 1024
+ATTACHMENT_MAX_BYTES = 60 * 1024 * 1024
 TEXT_MAX_CHARS = 500_000
 HTML_MAX_CHARS = 2_000_000
 INLINE_IMAGE_MAX_BYTES = 1_000_000
@@ -34,6 +35,9 @@ QUERY_MAX_CHARS = 200
 _HEADER_FIELDS = "FROM TO CC SUBJECT DATE MESSAGE-ID"
 # Folder roles from RFC 6154 special-use flags, in the order the rail shows them.
 ROLES = ("inbox", "drafts", "sent", "archive", "all", "flagged", "junk", "trash")
+# Where a Sent folder lives when the server does not mark it \\Sent.
+SENT_NAMES = {"sent", "sent items", "sent messages", "sent mail", "inbox.sent", "inbox/sent", "gesendet",
+              "gesendete elemente", "gesendete objekte", "envoyés", "enviados", "inviata"}
 _ROLE_FLAGS = {b"\\drafts": "drafts", b"\\sent": "sent", b"\\archive": "archive", b"\\all": "all",
                b"\\flagged": "flagged", b"\\junk": "junk", b"\\trash": "trash"}
 
@@ -97,6 +101,16 @@ def list_messages(account_id: str, folder: str = "INBOX", page: int = 1, page_si
 def read_message(ref: str) -> dict:
     parsed = parse_ref(ref)
     return _provider(parsed.account_id).read_message(parsed)
+
+
+def read_attachments(ref: str, parts: list[int]) -> list[dict]:
+    """{"part", "filename", "content_type", "data"} for each part index (the reader's `part`), in one fetch."""
+    parsed = parse_ref(ref)
+    return _provider(parsed.account_id).read_attachments(parsed, parts)
+
+
+def append_to_sent(account_id: str, raw: bytes) -> bool:
+    return _provider(account_id).append_to_sent(raw)
 
 
 def account_of(ref: str) -> str:
@@ -219,6 +233,45 @@ class ImapProvider:
         size = int(size.group(1)) if size else len(raw or b"")
         return {**_summary(msg, meta), **_content(msg), "uid": ref.uid, "ref": str(ref), "account_id": ref.account_id, "folder": ref.folder,
                 "size": size, "truncated": size > READ_MAX_BYTES}
+
+
+    def _raw(self, imap, ref: MessageRef, limit: int) -> tuple[bytes, int]:
+        validity = self._select(imap, ref.folder)
+        if validity != ref.uidvalidity:
+            raise StaleReference("This folder changed since the list was loaded. Reload it.")
+        status, data = imap.uid("FETCH", str(ref.uid), f"(UID RFC822.SIZE BODY.PEEK[]<0.{limit}>)")
+        records = _fetch_records(data) if status == "OK" else []
+        if not records:
+            raise KeyError("Email not found")
+        meta, raw = records[0]
+        size = re.search(rb"RFC822\.SIZE (\d+)", meta)
+        return raw or b"", int(size.group(1)) if size else len(raw or b"")
+
+    def read_attachments(self, ref: MessageRef, parts: list[int]) -> list[dict]:
+        with self._connect() as imap:
+            raw, size = self._raw(imap, ref, ATTACHMENT_MAX_BYTES)
+        if size > ATTACHMENT_MAX_BYTES:
+            raise MailboxError("This message is too large to download its attachments here.")
+        wanted, found = set(parts), {}
+        for index, part in enumerate(email.message_from_bytes(raw).walk()):
+            if index in wanted and not part.is_multipart():
+                found[index] = {"part": index, "content_type": part.get_content_type(),
+                                "filename": _decode(part.get_filename() or "")[:300] or f"attachment-{index}",
+                                "data": part.get_payload(decode=True) or b""}
+        if set(found) != wanted:
+            raise KeyError("Attachment not found")
+        return [found[p] for p in parts]
+
+    def append_to_sent(self, raw: bytes) -> bool:
+        with self._connect() as imap:
+            status, data = imap.list()
+            folders = [f for f in (_parse_list_line(item) for item in data or []) if f and f["selectable"]] if status == "OK" else []
+            target = next((f for f in folders if f["role"] == "sent"), None) or next(
+                (f for f in folders if f["path"].lower() in SENT_NAMES or f["name"].lower() in SENT_NAMES), None)
+            if target is None:
+                return False
+            status, _ = imap.append(_quote(target["path"]), "(\\Seen)", imaplib.Time2Internaldate(time.time()), raw)
+            return status == "OK"
 
 
 # -- parsing ------------------------------------------------------------------------------------

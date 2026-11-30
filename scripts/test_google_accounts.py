@@ -535,7 +535,8 @@ class SendToolTests(GoogleFixture):
         self.smtp = []
         for change in (patch.object(email_service, "list_accounts",
                                     return_value=[{"id": "smtp1", "email": "office@club.org"}]),
-                       patch.object(email_service, "send_message", side_effect=lambda *a, **kw: self.smtp.append((a, kw)))):
+                       patch.object(email_service, "send_mime", side_effect=lambda *a: self.smtp.append(a)),
+                       patch.object(email_service, "save_sent_copy", return_value=True)):
             change.start(); self.addCleanup(change.stop)
 
     async def call(self, name, args, behavior="allow", ctx=None):
@@ -564,8 +565,9 @@ class SendToolTests(GoogleFixture):
                 "subject": "Schedule", "body": "Attached below."}
         text, _ = await self.call("send_email", args)
         self.assertIn("Sent from office@club.org", text)
-        (account_id, to, subject, body), kw = self.smtp[-1]
-        self.assertEqual((account_id, to, kw["cc"]), ("smtp1", "a@example.com, b@example.com", "c@example.com"))
+        account_id, mime, recipients = self.smtp[-1]
+        self.assertEqual((account_id, mime["To"], mime["Cc"]), ("smtp1", "a@example.com, b@example.com", "c@example.com"))
+        self.assertEqual(recipients, ["a@example.com", "b@example.com", "c@example.com"])
 
     async def test_rejected_unknown_unready_or_unsafe_sends_never_go_out(self):
         base = {"from_account": "chris.coach@gmail.com", "to": "parent@example.com", "subject": "Hi", "body": "Body"}
