@@ -98,7 +98,12 @@
     return { done: refs.length - failed.length, failed, targets, undo: Object.values(undo) };
   };
   // Drafts in the Email workspace's composer: kept in memory for the visit.
-  const mailDrafts = state.mailDrafts ||= [];
+  // One draft Kairos prepared, waiting for review (M5).
+  const mailDrafts = state.mailDrafts ||= state.emailWorkspace ? [{ id: "dkairos1", from: "alex@example.test", mode: "reply",
+    source_ref: mailRef("INBOX", 24), to: "Sam Rivera <sam@example.test>", cc: "", bcc: "", subject: "Re: Project check-in this afternoon",
+    body: "Hi Sam,\n\n3 pm works for me. I'll bring the latest plan.\n\nThanks,\nAlex\n\nOn the earlier message, Sam Rivera wrote:\n> Project check-in this afternoon.",
+    in_reply_to: "<m24.mail1@example.test>", references: "", attachments: [], forwarded: [],
+    created_at: now - 600, updated_at: now - 600, origin: { kind: "agent", label: "Kairos" } }] : [];
   const mailMutate = (route, method, body) => {
     const [, , , , id, sub, fileId] = route.split("/");
     const draft = mailDrafts.find(d => d.id === id);

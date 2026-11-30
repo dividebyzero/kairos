@@ -1421,6 +1421,11 @@ export async function render(container, tabId, options = {}) {
   // the server fences and taint-marks the note when David sends.
   if (Array.isArray(options.references) && options.references.length && chatReferences && !options.mobileLaunch) {
     for (const reference of options.references.slice(0, 5)) chatReferences.add(reference);
+    // Email's "Ask Kairos" choices also suggest a prompt; it waits in the composer, unsent and editable.
+    if (typeof options.prompt === "string" && options.prompt) {
+      input.value = options.prompt.slice(0, 2000);
+      input.dispatchEvent(new Event("input"));
+    }
     input.focus();
   }
 

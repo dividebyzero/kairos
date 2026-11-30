@@ -54,7 +54,9 @@ READ_NATIVE = frozenset({"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", 
 # Kairos's own app tools, grouped as the apps a person connects. `read_actions` are the actions of a
 # multi-action tool that only look.
 NATIVE_APPS = {"google_drive": "google", "google_sheets": "google", "google_forms": "google",
-               "google_calendar": "google", "send_email": "email", "list_email_accounts": "email"}
+               "google_calendar": "google", "send_email": "email", "list_email_accounts": "email",
+               "email_search": "email", "email_read": "email", "email_list_folders": "email",
+               "email_organize": "email", "email_draft": "email", "email_update_draft": "email"}
 APP_LABELS = {"google": "Google", "email": "Email"}
 from services import bot_highlevel, bot_x_research
 NATIVE_APPS.update({name: "highlevel" for name in bot_highlevel.TOOLS})

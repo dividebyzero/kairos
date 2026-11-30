@@ -12,7 +12,7 @@ from core import builtin_tasks, email_send, email_triage
 from core import google_workspace as google
 from core.auth import auth_manager
 from core.middleware import require_admin, require_user
-from services import email_drafts, mailbox
+from services import email_drafts, mail_access, mailbox
 from services.email_service import email_service
 
 router = APIRouter(prefix="/api/email", tags=["email"])
@@ -37,8 +37,8 @@ class SendRequest(BaseModel):
 def _can_see(account: dict, user: str) -> bool:
     # Members see only accounts they added; accounts with no owner (made
     # before ownership) belong to admins. Admins, and the single local user,
-    # see all.
-    return auth_manager.is_admin(user) or account.get("owner") == user
+    # see all (services/mail_access.py, shared with agents' email tools).
+    return mail_access.can_see(account, user)
 
 
 def owned_account(account_id: str, user: str = Depends(require_user)) -> str:
@@ -154,37 +154,22 @@ async def _mail(work):
 
 
 def _gmail_accounts(user: str) -> list[dict]:
-    """The Google accounts this admin may use, with whether each has allowed mail reading."""
-    if not auth_manager.is_admin(user):
-        return []
-    try:
-        return google.status(user)["accounts"]
-    except google.GoogleError:
-        return []
+    return mail_access.gmail_accounts(user)
 
 
 def _owned_mail_account(account_id: str, user: str) -> dict:
     """{"id", "email", "provider"} when the account is the caller's; checked before any server is asked."""
-    account = email_service.get_account(account_id)
-    if account is not None:
-        if not _can_see(account, user):
-            raise HTTPException(status_code=404, detail="account not found")
-        return {"id": account_id, "email": account["email"], "provider": "imap"}
-    match = next((a for a in _gmail_accounts(user) if a["id"] == account_id), None)
-    if match is None:
+    try:
+        return mail_access.owned_account(account_id, user)
+    except KeyError:
         raise HTTPException(status_code=404, detail="account not found")
-    return {"id": account_id, "email": match.get("email") or "", "provider": "gmail"}
 
 
 @router.get("/workspace/accounts")
 async def workspace_accounts(user: str = Depends(require_user)) -> dict:
     """Every mailbox the workspace can show: Email tab accounts, and for admins their Google accounts,
     each saying whether it is ready to read (Gmail needs the person to allow it once)."""
-    rows = [{"id": a["id"], "email": a["email"], "provider": "imap", "ready": True}
-            for a in email_service.list_accounts() if _can_see(a, user)]
-    rows += [{"id": a["id"], "email": a.get("email") or "", "provider": "gmail", "ready": bool(a.get("can_read_mail")),
-              "error": a.get("error")} for a in _gmail_accounts(user)]
-    return {"accounts": rows}
+    return {"accounts": mail_access.visible(user)}
 
 
 @router.get("/accounts/{account_id}/folders")
@@ -204,12 +189,10 @@ async def browse_folder(account_id: str, folder: str = Query("INBOX", min_length
 def _owned_ref(ref: str, user: str) -> dict:
     """The account a message reference names, when it is the caller's; checked before any mail server is asked."""
     try:
-        account_id = mailbox.account_of(ref)
+        return mail_access.owned_ref(ref, user)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    try:
-        return _owned_mail_account(account_id, user)
-    except HTTPException:
+    except KeyError:
         raise HTTPException(status_code=404, detail="Email not found")
 
 
@@ -262,18 +245,7 @@ async def unified_inbox(page: int = Query(1, ge=1, le=100), page_size: int = Que
 # -- Composing: sending accounts, drafts and Send (services/email_drafts.py, core/email_send.py) ----------
 
 def _compose_accounts(user: str) -> list[dict]:
-    """Who the composer may send as: the caller's own Email tab accounts, and Google accounts for admins only."""
-    admin = auth_manager.is_admin(user)
-    rows = []
-    for row in email_send.accounts(user):
-        if row["via"] == "Google":
-            if admin:
-                rows.append(row)
-            continue
-        account = email_service.get_account(row["id"])
-        if account is not None and _can_see(account, user):
-            rows.append(row)
-    return rows
+    return mail_access.senders(user)
 
 
 def _draft_call(call, *args):
@@ -314,20 +286,9 @@ async def list_drafts(user: str = Depends(require_user)) -> dict:
 @router.post("/drafts")
 async def create_draft(body: NewDraftRequest, user: str = Depends(require_user)) -> dict:
     """A new message, or a reply, reply-all or forward built from the referenced message."""
-    choices = _compose_accounts(user)
-    source = account = None
     if body.ref:
-        account = _owned_ref(body.ref, user)
-        source = await _mail(mailbox.aread_message(body.ref))
-    sendable = [row["email"] for row in choices if row["can_send"]]
-    if body.from_account and body.from_account.lower() in {e.lower() for e in sendable}:
-        sender = body.from_account
-    elif account and account["email"] in sendable:
-        sender = account["email"]
-    else:
-        sender = sendable[0] if sendable else ""
-    own = frozenset([row["email"] for row in choices] + ([account["email"]] if account else []))
-    return _draft_call(email_drafts.create, user, sender, body.mode, source, own)
+        _owned_ref(body.ref, user)
+    return await _mail(email_drafts.start(user, body.mode, body.ref, body.from_account))
 
 
 @router.get("/drafts/{draft_id}")

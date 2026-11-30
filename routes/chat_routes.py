@@ -151,7 +151,7 @@ async def send_chat_message(body: ChatRequest, user: str = Depends(require_user)
     chat_live.require_session(body.session_id, user)
     try:
         chat_service.validate_image_attachments(body.session_id, body.attachment_ids)
-        reference_context = await asyncio.to_thread(chat_references.resolve, body.session_id, body.references, is_admin, user)
+        reference_context = await chat_references.aresolve(body.session_id, body.references, is_admin, user)
     except ValueError as error:
         raise HTTPException(422, str(error))
     reply = await chat_service.send_message(body.session_id, body.message, body.attachment_ids, is_admin,
@@ -169,7 +169,7 @@ async def stream_chat_message(body: ChatRequest, user: str = Depends(require_use
         raise HTTPException(409, "This chat is busy. Wait for the current response to finish.")
     try:
         chat_service.validate_image_attachments(body.session_id, body.attachment_ids)
-        reference_context = await asyncio.to_thread(chat_references.resolve, body.session_id, body.references, is_admin, user)
+        reference_context = await chat_references.aresolve(body.session_id, body.references, is_admin, user)
     except ValueError as error:
         raise HTTPException(422, str(error))
 
@@ -236,7 +236,7 @@ async def start_live_chat(body: ChatRequest, user: str = Depends(require_user)) 
         return await _start_bot_turn(body, session, user, is_admin)
     try:
         chat_service.validate_image_attachments(body.session_id, body.attachment_ids)
-        context = await asyncio.to_thread(chat_references.resolve, body.session_id, body.references, is_admin, user)
+        context = await chat_references.aresolve(body.session_id, body.references, is_admin, user)
     except ValueError as error:
         raise HTTPException(422, str(error))
     return chat_live.start(body.session_id, body.message, body.attachment_ids, is_admin,

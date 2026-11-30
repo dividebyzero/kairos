@@ -239,3 +239,31 @@ a.email-attachment:focus-visible { outline: 2px solid var(--rd-focus); outline-o
 @media (max-width: 768px) {
   .email-undo .email-undo-button, .email-thread-item { min-height: 44px; }
 }
+
+/* -- Working with Kairos (M5) ---------------------------------------------------------------------------- */
+.email-ask { position: relative; display: inline-block; }
+.email-ask > summary { list-style: none; cursor: pointer; }
+.email-ask > summary::-webkit-details-marker { display: none; }
+.email-ask > summary::after { content: " ▾"; font-size: 11px; }
+.email-ask[open] > summary { background: var(--rd-ground); }
+.email-ask-menu {
+  position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; display: grid; min-width: 200px; padding: 6px; gap: 2px;
+  border: 1px solid var(--rd-line-strong); border-radius: 12px; background: var(--rd-surface-solid); box-shadow: var(--shadow-elevated);
+}
+.email-ask-menu .btn { justify-content: flex-start; text-align: left; }
+.email-list-pane[data-view="drafts"] .email-row { grid-template-areas: "dot from date" ". subject marks" ". account account"; }
+.email-row-origin { color: var(--accent); }
+.email-compose-origin {
+  margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; font-size: 13.5px;
+  background: color-mix(in srgb, var(--point) 14%, transparent); color: var(--rd-ink);
+}
+.chat-email-link {
+  display: inline-flex; align-items: baseline; gap: 4px; padding: 0 2px; border: 0; background: none; color: var(--accent);
+  font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
+.chat-email-link svg { width: 14px; height: 14px; align-self: center; flex: none; }
+.chat-email-link:focus-visible { outline: 2px solid var(--rd-focus, var(--accent)); outline-offset: 2px; border-radius: 4px; }
+.chat-email-link-kind { font-size: 11px; letter-spacing: .03em; text-transform: uppercase; color: var(--rd-ink-dim, inherit); }
+@media (max-width: 768px) {
+  .email-ask-menu .btn { min-height: 44px; }
+}

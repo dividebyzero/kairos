@@ -404,7 +404,8 @@ export function emailWorkspace(overview) {
         el("time", { class: "email-row-date", datetime: new Date(draft.updated_at * 1000).toISOString(), text: shortDate(new Date(draft.updated_at * 1000).toISOString()) }),
         el("span", { class: "email-row-subject", text: draft.subject || "(no subject)" }),
         el("span", { class: "email-row-marks" }, [draft.attachments.length || draft.forwarded.length ? glyph("clip", "Has attachments") : null]),
-      ]);
+        draft.origin?.kind === "agent" ? el("span", { class: "email-row-account email-row-origin", text: "Prepared by Kairos · review before sending" }) : null,
+      ].filter(Boolean));
       return el("li", {}, [button]);
     }));
   }
@@ -641,6 +642,14 @@ export function emailWorkspace(overview) {
     if (!message.seen && state.messages.some((m) => m.ref === ref && !m.seen)) act("read", [ref], { quiet: true });
   }
 
+  // A new chat with this email attached; the suggested prompt waits in the composer, unsent.
+  async function askKairos(message, prompt) {
+    await state.compose?.flush();
+    const { switchTab } = await import("./app.js");
+    await switchTab("chat", { mobileConversation: true, prompt,
+      references: [{ kind: "email", id: message.ref, label: message.subject || "(no subject)" }] });
+  }
+
   function readerBack() {
     return backButton(state.folderName || "Back", `Back to ${state.folderName || "the list"}`,
       () => { setPane("list"); list.querySelector('.email-row[aria-current="true"]')?.focus(); }, "email-back-list");
@@ -666,6 +675,22 @@ export function emailWorkspace(overview) {
     const folders = (state.folders[message.account_id]?.list || []).filter((f) => f.selectable && f.path !== message.folder);
     move.append(el("option", { value: "", text: "Move to…" }), ...folders.map((f) => el("option", { value: f.path, text: "\u00a0\u00a0".repeat(f.depth || 0) + f.name })));
     move.addEventListener("change", () => { if (move.value) act("move", [message.ref], { folder: move.value, folderName: move.selectedOptions[0].textContent.trim() }); });
+    const asks = [["Discuss", ""], ["Summarize", "Summarize this email in a few lines and say what it asks of me."],
+      ["Draft a reply", "Draft a reply to this email for me to review, short and in my voice. Save it with email_draft and give me the link."],
+      ["Find tasks & dates", "List the tasks, deadlines and commitments in this email, then offer to add them as notes or calendar events that link back to it."]];
+    const ask = el("details", { class: "email-ask" }, [el("summary", { class: "btn quiet email-ask-toggle", text: "Ask Kairos" }),
+      el("div", { class: "email-ask-menu", role: "group", "aria-label": "Ask Kairos about this email" }, asks.map(([label, prompt]) =>
+        el("button", { type: "button", class: "btn quiet", text: label, onclick: () => askKairos(message, prompt) })))]);
+    // Like a menu: a click elsewhere or Escape closes it, and Escape returns focus to its button.
+    const closeAsk = (event) => {
+      if (event.type === "keydown" ? event.key !== "Escape" : ask.contains(event.target)) return;
+      ask.open = false;
+      if (event.type === "keydown") ask.querySelector("summary").focus();
+    };
+    ask.addEventListener("toggle", () => {
+      for (const type of ["pointerdown", "keydown"]) document[ask.open ? "addEventListener" : "removeEventListener"](type, closeAsk);
+    });
+    actions.append(ask);
     const manage = el("div", { class: "email-reader-actions email-reader-manage", role: "group", "aria-label": "Organize" },
       [change("Archive", () => act("archive", [message.ref])), change("Trash", () => act("trash", [message.ref])), unread, star, move]);
     const sync = () => { star.textContent = listed().flagged ? "Unstar" : "Star"; star.setAttribute("aria-pressed", String(!!listed().flagged)); };
@@ -731,6 +756,12 @@ export function emailWorkspace(overview) {
     },
     showOverview,
     openFolder,
+    // Opens a draft by id (an agent's link from chat), with Drafts beside it.
+    async openDraft(id) {
+      showDrafts({ keepReader: true });
+      await refreshDrafts();
+      await openDraft(id);
+    },
     // Opens a message by reference (triage, and later agent replies), with its folder beside it.
     async openRef(ref) {
       let message;
