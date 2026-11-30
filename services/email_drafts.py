@@ -56,13 +56,37 @@ def get(owner: str, draft_id: str) -> dict:
     return _public(_own(_load(), owner, draft_id))
 
 
-def create(owner: str, sender: str, mode: str = "new", source: Optional[dict] = None, own: frozenset = frozenset()) -> dict:
+async def start(owner: str, mode: str = "new", ref: Optional[str] = None, from_account: Optional[str] = None,
+                origin: Optional[dict] = None) -> dict:
+    """A new draft, or a reply, reply-all or forward of the referenced message (which must be the owner's),
+    sent from that message's account when it can send. The composer and agents both start drafts here."""
+    from services import mail_access, mailbox
+    choices = mail_access.senders(owner)
+    source = account = None
+    if ref:
+        account = mail_access.owned_ref(ref, owner)
+        source = await mailbox.aread_message(ref)
+    sendable = [row["email"] for row in choices if row["can_send"]]
+    if from_account and from_account.lower() in {e.lower() for e in sendable}:
+        sender = from_account
+    elif account and account["email"] in sendable:
+        sender = account["email"]
+    else:
+        sender = sendable[0] if sendable else ""
+    own = frozenset([row["email"] for row in choices] + ([account["email"]] if account else []))
+    return create(owner, sender, mode, source, own, origin)
+
+
+def create(owner: str, sender: str, mode: str = "new", source: Optional[dict] = None, own: frozenset = frozenset(),
+           origin: Optional[dict] = None) -> dict:
     if mode not in MODES or (mode != "new") != (source is not None):
         raise ValueError("Choose new, or reply, reply all or forward with a message")
     now = time.time()
     draft = {"id": uuid.uuid4().hex[:16], "owner": owner, "from": sender, "mode": mode,
              "source_ref": source["ref"] if source else None, "to": "", "cc": "", "bcc": "", "subject": "", "body": "",
-             "in_reply_to": "", "references": "", "attachments": [], "forwarded": [], "created_at": now, "updated_at": now}
+             "in_reply_to": "", "references": "", "attachments": [], "forwarded": [], "created_at": now, "updated_at": now,
+             # Set when an agent prepared it, so the person sees it is for their review.
+             "origin": origin}
     if source:
         draft.update(_from_source(mode, source, {a.lower() for a in own}))
     with _LOCK:

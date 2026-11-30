@@ -15,6 +15,8 @@ const ARTIFACT_URL = /^(?:\/generated-(?:images|files)\/[^/?#]+|\/chat-files\/[a
 // A design opens as a Design tab in this pane (designCanvas.js).
 const DESIGN_URL = /^\/designs\/([a-f0-9]{12})$/;
 const VIDEO_URL = /^\/videos\/([a-f0-9]{12})$/;
+// An email or draft an agent linked (core/tool_registry.py's email tools): opens it in the Email workspace.
+const EMAIL_LINK = /^\/email\?(ref|draft)=([^&#\s]+)$/;
 const TAGS = ['p', 'br', 'strong', 'em', 'del', 's', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'a', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr', 'input'];
 
 export async function copyText(text) {
@@ -84,6 +86,16 @@ export function renderMessageBody(body, text, sessionId, rich = true, { live = f
       card.addEventListener('mousedown', event => { if (event.button === 1) event.preventDefault(); });
       card.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); openArtifact(sessionId, url, filename, card, { background: true }); } });
       node.replaceWith(card);
+    } else if (node.tagName === 'A' && EMAIL_LINK.test(url)) {
+      const [, kind, value] = url.match(EMAIL_LINK);
+      let target;
+      try { target = decodeURIComponent(value); } catch { continue; }
+      const link = el('button', { type: 'button', class: 'chat-email-link', title: kind === 'draft' ? 'Review this draft in Email' : 'Open this email in Email',
+        onclick: () => document.dispatchEvent(new CustomEvent('jarvis:navigate', { detail: { tab: 'email', [kind]: target } })) });
+      link.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>';
+      link.append(document.createTextNode(label || (kind === 'draft' ? 'Draft' : 'Email')));
+      if (kind === 'draft') link.append(el('span', { class: 'chat-email-link-kind', text: 'draft' }));
+      node.replaceWith(link);
     } else if (node.tagName === 'A' && VIDEO_URL.test(url) && sessionId) {
       const videoId = url.match(VIDEO_URL)[1];
       const title = (label || 'Video').replace(/^Video:\s*/, '');

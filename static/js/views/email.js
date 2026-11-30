@@ -86,6 +86,7 @@ export async function render(container, _tabId, options = {}) {
   await Promise.all([refresh(list, emailInput, workspace, false), workspace.refreshAccounts()]);
   // With mail connected the tab opens on the first inbox, or on a message it was sent to.
   if (options.ref) open(options.ref);
+  else if (options.draft) workspace.openDraft(options.draft);
   else workspace.openFirstInbox();
   return () => workspace.dispose();
 }

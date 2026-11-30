@@ -66,6 +66,8 @@ export function composer(draft, { accounts, onClose, onSent, onSaved, backButton
   const form = el("form", { class: "email-compose", "aria-label": TITLES[current.mode] || "Message" }, [
     el("header", { class: "email-compose-head" }, [backButton || null, el("h2", { class: "email-compose-title", tabindex: "-1", text: TITLES[current.mode] || "Message" }), close]),
     sendable.length ? null : el("p", { class: "email-compose-error", text: "None of your accounts can send email yet. Connect one under Accounts." }),
+    current.origin?.kind === "agent" ? el("p", { class: "email-compose-origin", role: "note",
+      text: "Kairos prepared this draft. Read it, change anything you like, and send it only if it says what you mean." }) : null,
     row("From", from), row("To", to, showCopies), ccRow, bccRow, row("Subject", subject),
     body, files, problem,
     el("footer", { class: "email-compose-foot" }, [send, attach, picker, status, el("span", { class: "email-compose-spacer" }), discard]),
