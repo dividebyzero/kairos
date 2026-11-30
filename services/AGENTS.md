@@ -23,7 +23,8 @@ Domain logic behind the routes. Routes stay thin and call these; these call
 - **Personal data:** `notes_service.py`, `calendar_service.py`,
   `email_service.py`, `documents_service.py`, `home_week.py`.
 - **Email workspace:** `mailbox.py` (folders, paged search, reading and
-  attachments by message reference, one interface per provider),
+  attachments by message reference, one interface per provider; `apply()`
+  is the one way to flag or move mail, and the unified inbox),
   `mail_html.py` (the reader's HTML allowlist) and `email_drafts.py`
   (owner-scoped drafts; reply, reply-all and forward). Every send goes through
   `core/email_send.py`.

@@ -44,6 +44,10 @@ class FakeImap:
     def __init__(self, folders, validity="7"):
         self.folders, self.validity, self.selected, self.literal, self.commands = folders, validity, None, None, []
         self.appended = []
+        self.caps = {"IMAP4REV1", "MOVE", "UIDPLUS"}
+
+    def capability(self):
+        return "OK", [" ".join(sorted(self.caps)).encode()]
 
     def __enter__(self):
         return self
@@ -86,6 +90,8 @@ class FakeImap:
     def uid(self, command, *args):
         self.commands.append(("UID", command, args, self.literal))
         messages = self.folders[self.selected]
+        if command in ("STORE", "MOVE", "COPY", "EXPUNGE"):
+            return self._change(command, messages, {int(u) for u in args[0].split(",")}, *args[1:])
         if command == "SEARCH":
             found = list(messages)
             words = [a.strip('"') for a, prev in zip(args, (None,) + args) if prev == "TEXT"]
@@ -103,7 +109,8 @@ class FakeImap:
         for m in messages:
             if m["uid"] not in wanted:
                 continue
-            flags = "\\Seen" if m["seen"] else ""
+            flags = " ".join(f for f, key in (("\\Seen", "seen"), ("\\Flagged", "flagged"), ("\\Answered", "answered"),
+                                               ("\\Deleted", "deleted")) if m.get(key))
             if "HEADER.FIELDS" in args[1]:
                 header = m["raw"].split(b"\n\n", 1)[0] + b"\n\n"
                 structure = '("application" "pdf" NIL NIL NIL "base64" 10 NIL ("attachment" ("filename" "a.pdf")))' \
@@ -115,3 +122,20 @@ class FakeImap:
                 meta = f'1 (UID {m["uid"]} FLAGS ({flags}) RFC822.SIZE {len(m["raw"])} BODY[]<0> {{{len(m["raw"])}}}'.encode()
                 out += [(meta, m["raw"]), b")"]
         return "OK", out
+
+    def _change(self, command, messages, uids, *args):
+        chosen = [m for m in messages if m["uid"] in uids]
+        if command == "STORE":
+            key = {"\\Seen": "seen", "\\Flagged": "flagged", "\\Answered": "answered", "\\Deleted": "deleted"}[args[1].strip("()")]
+            for m in chosen:
+                m[key] = args[0].startswith("+")
+            return "OK", [b""]
+        if command == "EXPUNGE":
+            messages[:] = [m for m in messages if not (m["uid"] in uids and m.get("deleted"))]
+            return "OK", [b""]
+        target = self.folders[unquote(args[0])]
+        for m in chosen:
+            target.append({**m, "uid": max((t["uid"] for t in target), default=0) + 1})
+        if command == "MOVE":
+            messages[:] = [m for m in messages if m["uid"] not in uids]
+        return "OK", [b""]

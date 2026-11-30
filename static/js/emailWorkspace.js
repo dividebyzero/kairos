@@ -1,5 +1,6 @@
 // The Email workspace: folders, a paged searchable list and a sandboxed reader (services/mailbox.py).
 import { api, el, toast } from "./api.js";
+import { changeMail, selectionBar } from "./emailActions.js";
 import { composer } from "./emailCompose.js";
 import { ICONS } from "./icons.js";
 import { workspaceEmpty as emptyState } from "./workspaceParts.js";
@@ -9,6 +10,7 @@ const STROKE = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wid
 const GLYPHS = {
   refresh: `<svg ${STROKE}><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>`,
   clip: `<svg ${STROKE}><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>`,
+  reply: `<svg ${STROKE}><path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 0 1 6 6v1"/></svg>`,
   star: `<svg ${STROKE}><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z"/></svg>`,
 };
 // The reader frame's own policy: no scripts (sandbox), nothing remote, only inline styles and data: images.
@@ -102,7 +104,7 @@ function htmlFrame(html, onMailto) {
 export function emailWorkspace(overview) {
   const state = { accounts: [], folders: {}, view: "overview", account: null, folder: "INBOX", folderName: "Inbox",
                   page: 1, query: "", total: 0, messages: [], ref: null, listToken: 0, readToken: 0, frame: null,
-                  drafts: [], compose: null, senders: null };
+                  drafts: [], compose: null, senders: null, selected: new Set() };
 
   const rail = el("nav", { class: "email-rail", "aria-label": "Mail folders" });
   const title = el("h2", { class: "email-folder-title", text: "Inbox" });
@@ -125,6 +127,13 @@ export function emailWorkspace(overview) {
     el("footer", { class: "email-pager" }, [range, el("div", { class: "email-pager-buttons" }, [newer, older])]),
   ]);
   const pager = listPane.querySelector(".email-pager");
+  const bar = selectionBar({
+    onAction: (action) => act(action, [...state.selected]),
+    onMove: (path, name) => act("move", [...state.selected], { folder: path, folderName: name.trim() }),
+    onSelectAll: (on) => { state.selected = new Set(on ? state.messages.map((m) => m.ref) : []); drawList(); },
+    onClear: () => { state.selected.clear(); drawList(); },
+  });
+  searchForm.after(bar.node);
   const reader = el("article", { class: "email-reader", "aria-label": "Message", "aria-live": "polite" });
   const browser = el("div", { class: "email-browser", hidden: true }, [listPane, reader]);
   const main = el("div", { class: "email-main" }, [overview, browser]);
@@ -138,13 +147,25 @@ export function emailWorkspace(overview) {
   searchInput.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && searchInput.value) { searchInput.value = ""; state.query = ""; loadList(1); }
   });
-  // Up and Down move between messages; Enter or Space opens the focused one (it is a button).
+  // Up and Down move between messages; Enter or Space opens one. On a focused message: x selects it,
+  // s stars, u toggles read, e archives and # moves it to Trash.
+  const SHORTCUTS = { x: "select", s: "star", u: "read", e: "archive", "#": "trash" };
   list.addEventListener("keydown", (event) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const rows = [...list.querySelectorAll(".email-row")];
     const at = rows.indexOf(document.activeElement);
-    const next = rows[Math.min(rows.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
-    if (next) { event.preventDefault(); next.focus(); }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const next = rows[Math.min(rows.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
+      if (next) { event.preventDefault(); next.focus(); }
+      return;
+    }
+    const shortcut = SHORTCUTS[event.key];
+    const message = at >= 0 && state.messages.find((m) => m.ref === rows[at].dataset.ref);
+    if (!shortcut || !message || event.ctrlKey || event.metaKey || event.altKey || state.view === "drafts") return;
+    event.preventDefault();
+    if (shortcut === "select") toggleSelected(message.ref);
+    else if (shortcut === "star") act(message.flagged ? "unstar" : "star", [message.ref]);
+    else if (shortcut === "read") act(message.seen ? "unread" : "read", [message.ref]);
+    else act(shortcut, [message.ref]);
   });
 
   function setPane(pane) {
@@ -161,7 +182,15 @@ export function emailWorkspace(overview) {
       "aria-current": state.view === "drafts" ? "page" : "false", onclick: () => showDrafts() });
     draftsButton.append(glyph("edit"), el("span", { class: "email-rail-name", text: "Drafts" }));
     if (state.drafts.length) draftsButton.append(el("span", { class: "email-rail-count", text: String(state.drafts.length), "aria-label": `${state.drafts.length} drafts` }));
-    rail.replaceChildren(compose, overviewButton, draftsButton, ...state.accounts.map(accountGroup));
+    let unified = null;
+    if (state.accounts.length > 1) {
+      unified = el("button", { type: "button", class: "email-rail-item email-rail-unified",
+        "aria-current": state.view === "unified" ? "page" : "false", onclick: () => showUnified() });
+      const unread = state.accounts.reduce((sum, a) => sum + ((state.folders[a.id]?.list || []).find((f) => f.role === "inbox")?.unread || 0), 0);
+      unified.append(glyph("inbox"), el("span", { class: "email-rail-name", text: "All inboxes" }));
+      if (unread) unified.append(el("span", { class: "email-rail-count", text: String(unread), "aria-label": `${unread} unread` }));
+    }
+    rail.replaceChildren(...[compose, overviewButton, unified, draftsButton, ...state.accounts.map(accountGroup)].filter(Boolean));
   }
 
   function accountGroup(account) {
@@ -206,9 +235,70 @@ export function emailWorkspace(overview) {
 
   function browse(view) {
     state.view = view;
+    state.selected.clear();
     overview.hidden = true;
     browser.hidden = false;
     searchForm.hidden = pager.hidden = view === "drafts";
+    listPane.dataset.view = view;
+    bar.node.hidden = true;
+  }
+
+  function showUnified() {
+    browse("unified");
+    state.account = null;
+    state.folder = "INBOX";
+    state.folderName = "All inboxes";
+    state.query = "";
+    searchInput.value = "";
+    title.textContent = "All inboxes";
+    subtitle.textContent = `${state.accounts.length} accounts`;
+    searchInput.setAttribute("aria-label", "Search all inboxes");
+    setPane("list");
+    drawRail();
+    showReader(null);
+    loadList(1);
+  }
+
+  function accountOf(ref) {
+    return state.messages.find((m) => m.ref === ref)?.account_id || state.account;
+  }
+
+  // One change for the person, reflected at once: flags in place, moved messages out of the list.
+  async function act(action, refs, options = {}) {
+    if (!refs.length) return;
+    const { changed } = await changeMail(action, refs, options);
+    if (!changed.length) return;
+    const gone = new Set(["archive", "trash", "move"].includes(action) ? changed : []);
+    const flag = { read: ["seen", true], unread: ["seen", false], star: ["flagged", true], unstar: ["flagged", false] }[action];
+    const affected = new Set(changed.map(accountOf));
+    const focused = document.activeElement?.closest?.(".email-list > li");
+    const after = focused && gone.has(focused.querySelector(".email-row")?.dataset.ref) ? focused.nextElementSibling || focused.previousElementSibling : null;
+    if (flag) for (const message of state.messages) if (changed.includes(message.ref)) message[flag[0]] = flag[1];
+    state.messages = state.messages.filter((m) => !gone.has(m.ref));
+    state.total = Math.max(0, state.total - gone.size);
+    for (const ref of gone) state.selected.delete(ref);
+    if (gone.has(state.ref)) { state.ref = null; showReader(null); setPane("list"); }
+    else if (flag && changed.includes(state.ref)) reader.querySelector(".email-reader-content")?.dispatchEvent(new CustomEvent("email:flags"));
+    drawList();
+    const ref = after?.querySelector(".email-row")?.dataset.ref;
+    if (ref) list.querySelector(`.email-row[data-ref="${CSS.escape(ref)}"]`)?.focus();
+    if (gone.size && !state.messages.length && state.total) loadList(state.page);
+    for (const account of affected) if (account && (gone.size || action === "read" || action === "unread")) refreshFolders(account);
+  }
+
+  function toggleSelected(ref) {
+    if (state.selected.has(ref)) state.selected.delete(ref);
+    else state.selected.add(ref);
+    drawList();
+    list.querySelector(`.email-row[data-ref="${CSS.escape(ref)}"]`)?.focus();
+  }
+
+  function drawSelection() {
+    const accounts = new Set([...state.selected].map(accountOf));
+    const account = accounts.size === 1 ? [...accounts][0] : null;
+    const here = state.view === "folder" ? state.folder : null;
+    const folders = account ? (state.folders[account]?.list || []).filter((f) => f.selectable && f.path !== here) : null;
+    bar.update(state.selected.size, state.messages.length, folders);
   }
 
   function showDrafts({ keepReader = false } = {}) {
@@ -356,7 +446,7 @@ export function emailWorkspace(overview) {
   }
 
   async function loadList(page) {
-    if (state.view !== "folder") return;
+    if (state.view !== "folder" && state.view !== "unified") return;
     const token = ++state.listToken;
     state.page = Math.max(1, page);
     list.setAttribute("aria-busy", "true");
@@ -366,7 +456,8 @@ export function emailWorkspace(overview) {
     if (state.query) params.set("q", state.query);
     let data;
     try {
-      data = await api(`/api/email/accounts/${encodeURIComponent(state.account)}/mailbox?${params}`);
+      data = await api(state.view === "unified" ? `/api/email/unified?${params}`
+        : `/api/email/accounts/${encodeURIComponent(state.account)}/mailbox?${params}`);
     } catch (error) {
       if (token !== state.listToken) return;
       list.removeAttribute("aria-busy");
@@ -379,8 +470,13 @@ export function emailWorkspace(overview) {
     }
     if (token !== state.listToken) return;
     Object.assign(state, { total: data.total, messages: data.messages });
+    state.selected = new Set([...state.selected].filter((ref) => data.messages.some((m) => m.ref === ref)));
     list.removeAttribute("aria-busy");
     drawList();
+    if (data.errors?.length) {
+      const names = data.errors.map((e) => state.accounts.find((a) => a.id === e.account_id)?.email || "an account");
+      listStatus.textContent = `Could not reach ${names.join(", ")}.`;
+    }
   }
 
   function drawList() {
@@ -390,6 +486,7 @@ export function emailWorkspace(overview) {
     newer.disabled = state.page <= 1;
     older.disabled = last >= state.total;
     listStatus.textContent = state.query ? `${state.total.toLocaleString()} found for “${state.query}”` : "";
+    drawSelection();
     if (!state.messages.length) {
       list.replaceChildren(el("li", { class: "email-list-empty" }, [emptyState({
         title: state.query ? "Nothing matches" : "No messages here",
@@ -405,6 +502,7 @@ export function emailWorkspace(overview) {
       "aria-current": message.ref === state.ref ? "true" : "false", "data-ref": message.ref,
       onclick: () => openMessage(message.ref) });
     const from = person(message.from) || message.from_header || "(unknown sender)";
+    const account = state.view === "unified" ? state.accounts.find((a) => a.id === message.account_id)?.email : null;
     button.append(...[
       el("span", { class: "email-row-dot", "aria-hidden": "true" }),
       message.seen ? null : el("span", { class: "sr-only", text: "Unread, " }),
@@ -412,10 +510,20 @@ export function emailWorkspace(overview) {
       el("time", { class: "email-row-date", datetime: message.date || "", title: message.date ? new Date(message.date).toLocaleString() : "", text: shortDate(message.date) }),
       el("span", { class: "email-row-subject", text: message.subject || "(no subject)" }),
       el("span", { class: "email-row-marks" }, [
-        message.flagged ? glyph("star", "Starred") : null,
+        message.answered ? glyph("reply", "Answered") : null,
         message.has_attachments ? glyph("clip", "Has attachments") : null]),
+      account ? el("span", { class: "email-row-account", text: account }) : null,
     ].filter(Boolean));
-    return el("li", {}, [button]);
+    const label = `${message.subject || "(no subject)"} from ${from}`;
+    const check = el("input", { type: "checkbox", class: "email-row-check", "aria-label": `Select ${label}`,
+      onchange: () => toggleSelected(message.ref) });
+    check.checked = state.selected.has(message.ref);
+    const star = el("button", { type: "button", class: `btn quiet email-icon-btn email-row-star${message.flagged ? " on" : ""}`,
+      "aria-pressed": String(!!message.flagged), "aria-label": `Star ${label}`, title: message.flagged ? "Unstar" : "Star",
+      onclick: () => act(message.flagged ? "unstar" : "star", [message.ref]) });
+    star.append(glyph("star"));
+    return el("li", { class: state.selected.has(message.ref) ? "selected" : "" },
+      [el("label", { class: "email-row-checkwrap" }, [check]), button, star]);
   }
 
   function markCurrent() {
@@ -454,6 +562,8 @@ export function emailWorkspace(overview) {
     if (token !== state.readToken) return;
     showReader(readerView(message));
     reader.querySelector(".email-reader-subject")?.focus({ preventScroll: true });
+    // Opening is the person reading it, so it is marked read; reading stays a PEEK for agents.
+    if (!message.seen && state.messages.some((m) => m.ref === ref && !m.seen)) act("read", [ref], { quiet: true });
   }
 
   function readerBack() {
@@ -473,7 +583,19 @@ export function emailWorkspace(overview) {
     const action = (label, mode) => el("button", { type: "button", class: "btn quiet", text: label, onclick: () => startDraft(mode, message.ref) });
     const actions = el("div", { class: "email-reader-actions", role: "group", "aria-label": "Respond" },
       [action("Reply", "reply"), action("Reply all", "reply_all"), action("Forward", "forward")]);
-    const parts = [readerBack(), el("h2", { class: "email-reader-subject", tabindex: "-1", text: message.subject || "(no subject)" }), actions, meta];
+    const listed = () => state.messages.find((m) => m.ref === message.ref) || message;
+    const change = (text, run) => el("button", { type: "button", class: "btn quiet", text, onclick: run });
+    const star = change("", () => act(listed().flagged ? "unstar" : "star", [message.ref]));
+    const unread = change("Mark unread", () => act("unread", [message.ref]));
+    const move = el("select", { class: "email-move-select", "aria-label": "Move this message to a folder" });
+    const folders = (state.folders[message.account_id]?.list || []).filter((f) => f.selectable && f.path !== message.folder);
+    move.append(el("option", { value: "", text: "Move to…" }), ...folders.map((f) => el("option", { value: f.path, text: "\u00a0\u00a0".repeat(f.depth || 0) + f.name })));
+    move.addEventListener("change", () => { if (move.value) act("move", [message.ref], { folder: move.value, folderName: move.selectedOptions[0].textContent.trim() }); });
+    const manage = el("div", { class: "email-reader-actions email-reader-manage", role: "group", "aria-label": "Organize" },
+      [change("Archive", () => act("archive", [message.ref])), change("Trash", () => act("trash", [message.ref])), unread, star, move]);
+    const sync = () => { star.textContent = listed().flagged ? "Unstar" : "Star"; star.setAttribute("aria-pressed", String(!!listed().flagged)); };
+    sync();
+    const parts = [readerBack(), el("h2", { class: "email-reader-subject", tabindex: "-1", text: message.subject || "(no subject)" }), actions, manage, meta];
     if (message.attachments?.length) {
       parts.push(el("ul", { class: "email-attachments", "aria-label": "Attachments" }, message.attachments.map((file) => {
         const name = file.filename || file.content_type;
@@ -506,7 +628,9 @@ export function emailWorkspace(overview) {
     if (message.html) show("html");
     else if (message.text) show("text");
     else body.append(el("p", { class: "meta", text: "This message has no readable text." }));
-    return el("div", { class: "email-reader-content" }, parts);
+    const content = el("div", { class: "email-reader-content" }, parts);
+    content.addEventListener("email:flags", sync);
+    return content;
   }
 
   return {

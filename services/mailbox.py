@@ -15,6 +15,7 @@ import email.utils
 import imaplib
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -38,6 +39,15 @@ ROLES = ("inbox", "drafts", "sent", "archive", "all", "flagged", "junk", "trash"
 # Where a Sent folder lives when the server does not mark it \\Sent.
 SENT_NAMES = {"sent", "sent items", "sent messages", "sent mail", "inbox.sent", "inbox/sent", "gesendet",
               "gesendete elemente", "gesendete objekte", "envoyés", "enviados", "inviata"}
+TRASH_NAMES = {"trash", "deleted items", "deleted messages", "deleted", "bin", "inbox.trash", "papierkorb",
+               "gelöschte elemente", "gelöschte objekte", "corbeille", "papelera"}
+ARCHIVE_NAMES = {"archive", "archives", "archiv", "inbox.archive", "archivo", "archivio"}
+# Flag changes by action, and the actions that move a message elsewhere.
+FLAG_ACTIONS = {"read": ("\\Seen", True), "unread": ("\\Seen", False), "star": ("\\Flagged", True),
+                "unstar": ("\\Flagged", False), "answered": ("\\Answered", True)}
+MOVE_ACTIONS = ("archive", "trash", "move")
+MAX_BATCH = 500
+UNIFIED_MAX = 500
 _ROLE_FLAGS = {b"\\drafts": "drafts", b"\\sent": "sent", b"\\archive": "archive", b"\\all": "all",
                b"\\flagged": "flagged", b"\\junk": "junk", b"\\trash": "trash"}
 
@@ -107,6 +117,54 @@ def read_attachments(ref: str, parts: list[int]) -> list[dict]:
     """{"part", "filename", "content_type", "data"} for each part index (the reader's `part`), in one fetch."""
     parsed = parse_ref(ref)
     return _provider(parsed.account_id).read_attachments(parsed, parts)
+
+
+def apply(refs: list[str], action: str, folder: Optional[str] = None) -> dict:
+    """The one way to change a mailbox, for the person's buttons and (M5) agents behind the permission gate:
+    read/unread/star/unstar/answered, or archive/trash/move (to `folder`). Each message's account and folder
+    are taken from its reference. {"done": n, "failed": [{"ref", "detail"}], "targets": {account: folder}}."""
+    if action not in FLAG_ACTIONS and action not in MOVE_ACTIONS:
+        raise ValueError("Unknown action")
+    if action == "move":
+        _check_folder(folder or "")
+    parsed = list({str(r): r for r in (parse_ref(ref) for ref in refs)}.values())
+    if not parsed or len(parsed) > MAX_BATCH:
+        raise ValueError(f"Choose 1 to {MAX_BATCH} messages")
+    done, failed, targets = 0, [], {}
+    for account_id in dict.fromkeys(r.account_id for r in parsed):
+        group = [r for r in parsed if r.account_id == account_id]
+        try:
+            result = _provider(account_id).apply(group, action, folder)
+        except (KeyError, ValueError, MailboxError, imaplib.IMAP4.error, OSError) as e:
+            failed += [{"ref": str(r), "detail": str(e.args[0] if isinstance(e, KeyError) and e.args else e)[:300]} for r in group]
+            continue
+        done += result["done"]
+        failed += result["failed"]
+        if result.get("target"):
+            targets[account_id] = result["target"]
+    return {"done": done, "failed": failed, "targets": targets}
+
+
+def unified_inbox(account_ids: list[str], page: int = 1, page_size: int = PAGE_SIZE, query: str = "") -> dict:
+    """Every account's INBOX, newest first by date. Each account is asked in parallel; one that fails is
+    named in `errors` rather than emptying the list. Only the newest UNIFIED_MAX per account are merged."""
+    page, page_size, query = max(1, int(page)), max(1, min(int(page_size), MAX_PAGE_SIZE)), _clean_query(query)
+    need = min(page * page_size, UNIFIED_MAX)
+    rows, total, errors = [], 0, []
+    if account_ids:
+        with ThreadPoolExecutor(max_workers=min(6, len(account_ids))) as pool:
+            jobs = {a: pool.submit(lambda a=a: _provider(a).list_messages("INBOX", 1, need, query, False, None)) for a in account_ids}
+        for account_id, job in jobs.items():
+            try:
+                result = job.result()
+            except Exception as e:
+                errors.append({"account_id": account_id, "detail": str(e)[:300]})
+                continue
+            total += result["total"]
+            rows += [{**m, "account_id": account_id} for m in result["messages"]]
+    rows.sort(key=lambda m: m.get("ts") or 0, reverse=True)
+    return {"folder": "INBOX", "page": page, "page_size": page_size, "total": min(total, UNIFIED_MAX * max(1, len(account_ids))),
+            "query": query, "messages": rows[(page - 1) * page_size: page * page_size], "errors": errors}
 
 
 def append_to_sent(account_id: str, raw: bytes) -> bool:
@@ -264,14 +322,82 @@ class ImapProvider:
 
     def append_to_sent(self, raw: bytes) -> bool:
         with self._connect() as imap:
-            status, data = imap.list()
-            folders = [f for f in (_parse_list_line(item) for item in data or []) if f and f["selectable"]] if status == "OK" else []
-            target = next((f for f in folders if f["role"] == "sent"), None) or next(
-                (f for f in folders if f["path"].lower() in SENT_NAMES or f["name"].lower() in SENT_NAMES), None)
+            target = _find(self._folders(imap), "sent", SENT_NAMES)
             if target is None:
                 return False
             status, _ = imap.append(_quote(target["path"]), "(\\Seen)", imaplib.Time2Internaldate(time.time()), raw)
             return status == "OK"
+
+
+    def _folders(self, imap) -> list[dict]:
+        status, data = imap.list()
+        return [f for f in (_parse_list_line(item) for item in data or []) if f and f["selectable"]] if status == "OK" else []
+
+    def _destination(self, imap, action: str, folder: Optional[str]) -> str:
+        folders = self._folders(imap)
+        if action == "move":
+            if not any(f["path"] == folder for f in folders):
+                raise KeyError("Folder not found")
+            return folder
+        found = _find(folders, "trash", TRASH_NAMES) if action == "trash" else (
+            _find(folders, "archive", ARCHIVE_NAMES) or _find(folders, "all", set()))
+        if found is None:
+            raise ValueError(f"This account has no {'Trash' if action == 'trash' else 'Archive'} folder. Move the message to a folder instead.")
+        return found["path"]
+
+    def apply(self, refs: list[MessageRef], action: str, folder: Optional[str]) -> dict:
+        done, failed = 0, []
+        with self._connect() as imap:
+            target = self._destination(imap, action, folder) if action in MOVE_ACTIONS else None
+            caps = set()
+            if target:
+                status, data = imap.capability()
+                caps = set((data[0] or b"").decode("ascii", "replace").upper().split()) if status == "OK" and data else set()
+            for path in dict.fromkeys(r.folder for r in refs):
+                group = [r for r in refs if r.folder == path]
+                status, _ = imap.select(_quote(path))
+                if status != "OK":
+                    failed += [{"ref": str(r), "detail": "Folder not found"} for r in group]
+                    continue
+                from services.email_service import _uidvalidity
+                validity = _uidvalidity(imap)
+                stale = [r for r in group if r.uidvalidity != validity]
+                failed += [{"ref": str(r), "detail": "This folder changed since the list was loaded. Reload it."} for r in stale]
+                group = [r for r in group if r.uidvalidity == validity]
+                if not group:
+                    continue
+                if target == path:
+                    failed += [{"ref": str(r), "detail": f"Already in {path}"} for r in group]
+                    continue
+                uids = ",".join(str(r.uid) for r in group)
+                if target is None:
+                    flag, on = FLAG_ACTIONS[action]
+                    status, _ = imap.uid("STORE", uids, "+FLAGS.SILENT" if on else "-FLAGS.SILENT", f"({flag})")
+                elif "MOVE" in caps:
+                    status, _ = imap.uid("MOVE", uids, _quote(target))
+                else:
+                    status = self._copy_and_remove(imap, uids, target, "UIDPLUS" in caps)
+                if status == "OK":
+                    done += len(group)
+                else:
+                    failed += [{"ref": str(r), "detail": "The mail server refused the change"} for r in group]
+        return {"done": done, "failed": failed, "target": target}
+
+    def _copy_and_remove(self, imap, uids: str, target: str, uidplus: bool) -> str:
+        """For servers without MOVE: copy, then mark and expunge exactly these UIDs. Without UIDPLUS a plain
+        EXPUNGE would also purge other messages someone marked deleted, so the originals stay marked instead."""
+        status, _ = imap.uid("COPY", uids, _quote(target))
+        if status != "OK":
+            return status
+        status, _ = imap.uid("STORE", uids, "+FLAGS.SILENT", "(\\Deleted)")
+        if status == "OK" and uidplus:
+            status, _ = imap.uid("EXPUNGE", uids)
+        return status
+
+
+def _find(folders: list[dict], role: str, names: set) -> Optional[dict]:
+    return next((f for f in folders if f["role"] == role), None) or next(
+        (f for f in folders if f["path"].lower() in names or f["name"].lower() in names), None)
 
 
 # -- parsing ------------------------------------------------------------------------------------
