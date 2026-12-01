@@ -54,6 +54,8 @@ DEFAULTS: dict[str, Any] = {
     # 2026-10-06): None = the first local one, "off", or a local or API
     # connection's id.
     "helper_endpoint_id": None,
+    # The connection a new chat starts on (model_endpoints.default_endpoint_id); None = choose per chat.
+    "default_model_endpoint_id": None,
     "approved_custom_tab_fingerprints": {},  # Only run user tab source whose current tree hash an admin approved.
     "approved_folder_tab_fingerprints": {},  # Folder tabs approve only their own paths and bytes.
     "disabled_user_tabs": [],  # Non-destructive community revocation; source approval stays separate.

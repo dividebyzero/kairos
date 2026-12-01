@@ -132,6 +132,13 @@ def delete_endpoint(endpoint_id: str) -> None:
     write_json_atomic(ENDPOINTS_FILE, data)
 
 
+def default_endpoint_id() -> Optional[str]:
+    """The connection new chats start on, or None when unset or since removed."""
+    from core.settings import get_setting
+    chosen = get_setting("default_model_endpoint_id")
+    return chosen if chosen and get_endpoint(chosen) is not None else None
+
+
 def resolve_runtime(endpoint_id: str) -> tuple[str, str, Optional[str], Optional[int]]:
     """(base_url, model, api_key, num_ctx) with the key decrypted — for
     runtime calls only, never returned from an API route."""

@@ -224,7 +224,7 @@ function installScreenGrab({ getMainWindow, showMainWindow, python, repoRoot, si
   ipcMain.on("screen-grab:models-reply", (event, id, models) => {
     if (!isMain(event) || typeof id !== "string" || !Array.isArray(models)) return;
     modelRequests.get(id)?.(models.filter(item => typeof item.id === "string" && typeof item.label === "string")
-      .map(item => ({ id: item.id, label: item.label, supportsImages: item.supportsImages === true })));
+      .map(item => ({ id: item.id, label: item.label, supportsImages: item.supportsImages === true, isDefault: item.isDefault === true })));
     modelRequests.delete(id);
   });
   ipcMain.on("screen-grab:quick-close", event => { if (isQuick(event)) quickWindow.hide(); });

@@ -712,9 +712,9 @@ async function startApp() {
     openBrowser(url);
   });
   window.jarvis?.screenGrab?.onModelsRequest(async (requestId) => {
-    const models = await api("/api/models").catch(() => []);
-    window.jarvis.screenGrab.replyModels(requestId, models.map(({ id, name, model, kind, supports_images }) =>
-      ({ id, supportsImages: supports_images,
+    const models = await api("/api/models/choices").catch(() => []);
+    window.jarvis.screenGrab.replyModels(requestId, models.map(({ id, name, model, kind, supports_images, default: isDefault }) =>
+      ({ id, supportsImages: supports_images, isDefault: isDefault === true,
         label: `${name} (${kind === "claude_cli" || kind === "codex_cli" || kind === "antigravity_cli" ? model || "CLI default" : model})` })));
   });
   window.jarvis?.screenGrab?.onQuickDraft(async (draft) => {
